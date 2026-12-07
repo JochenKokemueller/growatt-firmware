@@ -72,6 +72,12 @@ class ClientTests(unittest.TestCase):
    with self.client() as c:
     with self.assertRaises(AdminClientError):c.verify_identity(VALID['mac'],VALID['build_id'])
    self.assertEqual(len(self.requests),1);self.assertEqual(self.requests[0][:2],('/status',None))
+ def test_invalid_public_counter_never_receives_credentials(self):
+  for payload in [{'Mac':VALID['mac']},{'Mac':VALID['mac'],'Cnt':False},{'Mac':VALID['mac'],'Cnt':-1},{'Mac':VALID['mac'],'Cnt':2**32}]:
+   type(self).status_payload=payload;type(self).requests=[]
+   with self.client() as c:
+    with self.assertRaises(AdminClientError):c.verify_identity(VALID['mac'],VALID['build_id'])
+   self.assertEqual(len(self.requests),1);self.assertIsNone(self.requests[0][1])
  def test_redirect_is_never_followed(self):
   type(self).mode='redirect'
   with self.client() as c:
@@ -122,7 +128,8 @@ class ClientTests(unittest.TestCase):
   type(self).payload['build_id']='secure-test-usb'
   with tempfile.TemporaryDirectory() as d:
    p=Path(d)/'devices.json';p.write_text(json.dumps({'schema':1,'devices':{'UsbTestboard':dict(CREDS),'Esp12FAdapter':{'username':'admin','password':'C'*32,'ap_password':'D'*32}}}));p.chmod(0o600)
-   from test_device_targets import inventory
+   from test_device_targets import inventory,write_fixture_identities
+   write_fixture_identities(d)
    data=inventory();data['devices']['UsbTestboard'].update(url='http://127.0.0.1:'+str(self.server.server_port),build_id='secure-test-usb')
    target=Path(d)/'targets.json';data['credentials_file']=str(p);target.write_text(json.dumps(data));target.chmod(0o600)
    result=subprocess.run([sys.executable,'diagnostics/check_admin_device.py','--config',str(target),'--profile','UsbTestboard'],capture_output=True,text=True)

@@ -92,7 +92,7 @@ class AdminClient:
             self.close();raise AdminClientError(f'Unexpected public HTTP response (status {status})')
         try:
             public=json.loads(raw,object_pairs_hook=unique_object)
-            if status!=200 or self.content_type!='application/json' or type(public) is not dict or type(public.get('Mac')) is not str or not MAC.fullmatch(public['Mac']) or public['Mac'].lower()!=mac.lower():
+            if status!=200 or self.content_type!='application/json' or type(public) is not dict or type(public.get('Mac')) is not str or not MAC.fullmatch(public['Mac']) or public['Mac'].lower()!=mac.lower() or type(public.get('Cnt')) is not int or not 0<=public['Cnt']<=0xffffffff:
                 raise ValueError()
         except (ValueError,TypeError,KeyError):
             self.close();raise AdminClientError('Unexpected public device identity') from None

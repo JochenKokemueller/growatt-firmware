@@ -62,6 +62,9 @@ python3 diagnostics/battery_mode.py summer --config firmware-private/device-targ
 python3 diagnostics/battery_mode.py winter --config firmware-private/device-targets.json
 ```
 
+Die Geräteidentitäten sind zusätzlich unabhängig in `device-identities.json`
+neben der Credential-Datei gebunden; siehe Bedienanleitung.
+
 Ohne `--apply` ausschließlich Status/Vorschau. Sommer bedeutet Eigenverbrauch
 und Netzladung aus; Winter Ladeziel 100 % und ganztägig Battery First mit
 Netzladung. Die bestehende Entladegrenze bleibt unverändert. Kein automatischer

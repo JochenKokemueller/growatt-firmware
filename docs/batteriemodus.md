@@ -10,6 +10,14 @@ für Produktivgerät und getrenntes Ersatzboard. Die Beispiele enthalten nur
 Dokumentationsadressen und synthetische Kennungen. Die vorhandene private
 Credential-Datei wird über `credentials_file` referenziert; relative Pfade
 gelten relativ zum Inventar. Beide Dateien benötigen0600, ihr Verzeichnis0700.
+Zusätzlich liegt **neben der Credential-Datei** eine geschützte
+`device-identities.json` nach `examples/device-identities.json`. Sie bindet
+beide Rollen an unabhängig bestätigte Hardware-MACs. Diese Bindung aus den
+bekannten Hardware-/Installationsnachweisen festlegen, nicht automatisch aus
+den veränderlichen Zieladressen übernehmen. So werden auch gemeinsam
+vertauschte URL-/MAC-Paare vor jedem Netzwerkzugriff abgelehnt. Alle drei
+Dateien benötigen 0600 und ihre Verzeichnisse 0700.
+
 Dateien mit echten Einstellungen ausschließlich unter `firmware-private/`
 ablegen. Weder diese Dateien noch private Firmwareabbilder veröffentlichen.
 
@@ -43,7 +51,10 @@ XH-Zeitfenster. Andere aktivierte Fenster und eine unbekannte Konfiguration
 des ersten Fensters blockieren die Umschaltung. Bereits passende Werte werden
 nicht erneut geschrieben. Jeder Schreibauftrag benötigt einen frischen
 Einmal-Token und wird zurückgelesen; Register3038/3039 werden zusammen mit
-FC16 geschrieben. Unbekannte oder nicht lesbare Werte führen zum Abbruch.
+FC16 geschrieben. Unbekannte oder nicht lesbare Werte führen zum Abbruch. Bei anderen aktiven
+Zeitfenstern meldet die Vorschau `other_schedule_enabled`, bei einem
+unbekannten ersten Fenster `unsupported_first_schedule`, jeweils mit einem
+festen erklärenden Fehlertext und ohne Schreibauftrag.
 
 Exit0 bestätigt bei `--apply` die gespeicherten Modusparameter. Er beweist
 weder tatsächliches Laden/Entladen noch das Erreichen einer Reserve.

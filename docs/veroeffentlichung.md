@@ -13,7 +13,10 @@ Ziel muss deshalb ein eigens angelegter Veröffentlichungsklon sein.
 python3 tools/prepare_publication.py export --source SOURCE --destination PUBLIC_CLONE
 ```
 
-Übernommen werden Produktquellen, Bibliotheken samt Lizenzen, Diagnoseprogramme,
+Die feste Dateiliste steht in `tools/publication-files.json`; neue Dateien
+werden erst nach ausdrücklicher Aufnahme und Prüfung veröffentlicht. Ganze
+Verzeichnisse sind keine Freigabe. Übernommen werden Produktquellen,
+Bibliotheken samt Lizenzen, Diagnoseprogramme,
 Tests, Buildkonfiguration und ausgewählte allgemeine Anleitungen. Keine
 internen Übergaben, Arbeitsregeln, Konfigurationen, Archive, Fotos,
 Compilerlogs oder privaten Images. Symlinks und binäre Quelldateien ablehnen.
@@ -31,7 +34,9 @@ python3 tools/prepare_publication.py audit --repo PUBLIC_CLONE --base PUBLIC_BAS
 ```
 
 Geprüft werden der aktuelle Baum sowie alle ausgehenden Blob-/Commitdaten,
-Dateinamen und Metadaten relativ zur öffentlichen Basis. Bekannte private
+Dateinamen und Metadaten relativ zur öffentlichen Basis. Jeder ausgehende
+Commit-Baum wird vollständig auf Dateinamen und Modi geprüft, auch wenn
+mehrere Namen denselben bereits bekannten Blob verwenden. Bekannte private
 Werte auch in üblichen JSON-/Escape-/URL-/Base64-Codierungen, RFC1918-Adressen,
 nicht synthetische MACs und lokale Benutzerpfade werden erkannt. Ausnahmen:
 der öffentliche feste AP-Standard, standardisierte RFC1918-Bereichsdefinitionen

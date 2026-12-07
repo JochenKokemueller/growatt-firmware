@@ -10,8 +10,18 @@ import re
 import subprocess
 import urllib.parse
 
-ROOT_FILES = {".clang-format", ".gitignore", "LICENSE", "README.md", "platformio.ini"}
-DOCS = {"docs/batteriemodus.md", "docs/veroeffentlichung.md", "tests/README.md"}
+MANIFEST_PATH = Path(__file__).with_name("publication-files.json")
+if MANIFEST_PATH.is_symlink():
+    raise ValueError("Invalid publication manifest")
+MANIFEST = json.loads(MANIFEST_PATH.read_text())
+if (type(MANIFEST) is not dict or set(MANIFEST) != {"schema", "files"}
+        or type(MANIFEST["schema"]) is not int or MANIFEST["schema"] != 1
+        or type(MANIFEST["files"]) is not list
+        or any(type(p) is not str or not p or "\\" in p or "\0" in p or PurePosixPath(p).is_absolute()
+               or any(x in ("..", ".git") for x in PurePosixPath(p).parts) for p in MANIFEST["files"])
+        or len(set(MANIFEST["files"])) != len(MANIFEST["files"])):
+    raise ValueError("Invalid publication manifest")
+PUBLIC_FILES = frozenset(MANIFEST["files"])
 NETWORKS = tuple(ipaddress.ip_network(x) for x in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 IPV4 = re.compile(rb"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 MAC = re.compile(rb"(?i)\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b")
@@ -23,16 +33,7 @@ def git(root, *args):
 
 
 def allowed(name):
-    p = PurePosixPath(name)
-    if p.is_absolute() or any(x in ("..", ".git", "firmware-private", "__pycache__") for x in p.parts):
-        return False
-    if name in ROOT_FILES or name in DOCS or name == "examples/device-targets.json":
-        return True
-    if p.name == "Config.h" or p.suffix.lower() in (".bin", ".pdf", ".bundle", ".patch", ".pcap", ".png", ".jpg", ".pem", ".env"):
-        return False
-    return (name.startswith("SRC/ShineWiFi-ModBus/") or name.startswith("lib/")
-            or name.startswith("tests/") or name.startswith("diagnostics/")
-            or name == "tools/prepare_publication.py")
+    return name in PUBLIC_FILES
 
 
 def entries(root, ref="HEAD"):
@@ -133,13 +134,23 @@ def audit_range(root, base, values):
             if key not in seen:
                 seen.add(key)
                 findings.append({"kind": kind, "id": identity, "category": category})
-    for mode, kind, oid, name in entries(root):
-        identity = hashlib.sha256(name.encode()).hexdigest()
-        inspect(name.encode(), "path", identity)
-        if not allowed(name) or mode not in ("100644", "100755") or kind != "blob":
-            findings.append({"kind": "path", "id": identity, "category": "unexpected_file"})
-        if kind == "blob":
-            inspect(git(root, "cat-file", "blob", oid), "blob", oid)
+    # Object enumeration alone loses alternate names of reused blobs. Inspect
+    # the complete path/mode mapping of every outgoing commit, including names
+    # deleted before HEAD; blob contents can still be deduplicated by OID.
+    commits = git(root, "rev-list", base + "..HEAD").decode().splitlines()
+    scanned_blobs = set()
+    for ref in ["HEAD"] + commits:
+        for mode, kind, oid, name in entries(root, ref):
+            identity = hashlib.sha256(name.encode()).hexdigest()
+            inspect(name.encode(), "path", identity)
+            if not allowed(name) or mode not in ("100644", "100755") or kind != "blob":
+                key = ("path", identity, "unexpected_file")
+                if key not in seen:
+                    seen.add(key)
+                    findings.append({"kind": "path", "id": identity, "category": "unexpected_file"})
+            if kind == "blob" and oid not in scanned_blobs:
+                scanned_blobs.add(oid)
+                inspect(git(root, "cat-file", "blob", oid), "blob", oid)
     objects = git(root, "rev-list", "--objects", base + "..HEAD").splitlines()
     for row in objects:
         fields = row.split(b" ", 1); oid = fields[0].decode()

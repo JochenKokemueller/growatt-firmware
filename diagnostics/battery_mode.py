@@ -17,6 +17,17 @@ SCHEDULE_STARTS = (3038, 3040, 3042, 3044, 3050, 3052, 3054, 3056, 3058)
 HOLDING = tuple(reg for start in SCHEDULE_STARTS for reg in (start, start + 1)) + (3048, 3049)
 
 
+class PlanningError(AdminClientError):
+    MESSAGES = {
+        "other_schedule_enabled": "Another schedule is enabled; review it before switching.",
+        "unsupported_first_schedule": "The first schedule is not supported; review it before switching.",
+    }
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(self.MESSAGES[code])
+
+
 def read_register(client, address, table="H"):
     body = urllib.parse.urlencode({"operation": "R", "registerType": table,
                                   "type": "16b", "reg": address, "val": ""}).encode()
@@ -40,9 +51,9 @@ def read_state(client):
 def plan_changes(command, state):
     """Only these documented operations can be generated; reserve is untouched."""
     if any(state[start] & 0x8000 for start in SCHEDULE_STARTS[1:]):
-        raise AdminClientError("Another schedule is enabled; review it before switching")
+        raise PlanningError("other_schedule_enabled")
     if (state[3038], state[3039]) not in ((0, 0), (40960, 5947)):
-        raise AdminClientError("Unsupported first schedule; review it before switching")
+        raise PlanningError("unsupported_first_schedule")
     wanted = [(3049, (0,)), (3038, (0, 0))] if command == "summer" else [
         (3048, (100,)), (3049, (1,)), (3038, (40960, 5947))]
     return [(reg, values) for reg, values in wanted
@@ -96,6 +107,7 @@ def main(argv=None):
         with AdminClient(device["url"], credentials) as client:
             client.verify_identity(device["mac"], device["build_id"])
             state = read_state(client)
+            result["state"] = describe(state)
             changes = [] if args.command == "status" else plan_changes(args.command, state)
             result["plan"] = [{"register": reg, "values": list(values)} for reg, values in changes]
             if args.apply:
@@ -110,6 +122,10 @@ def main(argv=None):
         result["outcome"] = "verified" if args.apply else "read_only"
         print(json.dumps(result, sort_keys=True))
         return 0
+    except PlanningError as error:
+        result.update(outcome="no_write_attempted", error_code=error.code, error=str(error))
+        print(json.dumps(result, sort_keys=True))
+        return 1
     except (OSError, ValueError, TypeError, KeyError, AdminClientError):
         result["outcome"] = "partial_change_possible" if result["writes_attempted"] else "no_write_attempted"
         result["error"] = "Operation failed. Read the device state before any new action; no automatic retry."

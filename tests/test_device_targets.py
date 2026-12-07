@@ -14,6 +14,14 @@ def inventory(url="http://192.0.2.10"):
         "UsbTestboard": {"url": "http://192.0.2.20", "mac": "02:00:00:00:00:02", "build_id": "secure-example-usb"}}}
 
 
+def write_fixture_identities(directory):
+    path = Path(directory) / "device-identities.json"
+    path.write_text(json.dumps({"schema": 1, "devices": {
+        "UsbTestboard": "02:00:00:00:00:02", "Esp12FAdapter": "02:00:00:00:00:01"}}))
+    path.chmod(0o600)
+    return path
+
+
 class TargetTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -23,6 +31,7 @@ class TargetTests(unittest.TestCase):
     def save(self, data):
         self.path.write_text(json.dumps(data))
         self.path.chmod(0o600)
+        write_fixture_identities(self.path.parent)
 
     def test_valid_inventory_resolves_relative_credentials(self):
         self.save(inventory())
@@ -63,3 +72,19 @@ class TargetTests(unittest.TestCase):
         self.path.write_text(self.path.read_text().replace('"schema": 1', '"schema": 1, "schema": 1'))
         with self.assertRaises(ValueError):
             load_targets(self.path)
+
+    def test_swapped_url_and_mac_pairs_rejected_against_independent_identities(self):
+        data = inventory()
+        usb, production = data["devices"]["UsbTestboard"], data["devices"]["Esp12FAdapter"]
+        for key in ("url", "mac"):
+            usb[key], production[key] = production[key], usb[key]
+        self.save(data)
+        with self.assertRaises(ValueError): load_targets(self.path)
+
+    def test_missing_or_unprotected_identity_anchor_rejected(self):
+        self.save(inventory())
+        lock = self.path.parent / "device-identities.json"
+        lock.unlink()
+        with self.assertRaises(ValueError): load_targets(self.path)
+        write_fixture_identities(self.path.parent).chmod(0o644)
+        with self.assertRaises(ValueError): load_targets(self.path)

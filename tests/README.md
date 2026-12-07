@@ -44,7 +44,8 @@ Debugport. `--uart-test` löst zusätzlich echte Schreibprüfungen aus, ist nur
 mit der konfigurierten UsbTestboard-Bindung zulässig und darf nur am physisch
 vom Wechselrichter getrennten Ersatzboard verwendet werden. Die lokale
 Zielkonfiguration ersetzt keine Prüfung dieser physischen Trennung.
-Der Runtime-Checker beobachtet dieses Ersatzboard mindestens 150 Sekunden.
+Der Runtime-Checker beobachtet dieses Ersatzboard mindestens 150 Sekunden
+und prüft zusätzlich anfangs und abschließend dessen authentisierte Build-ID.
 
 Fixtures verwenden synthetische MACs und Dokumentationsadressen. Der feste
 WiFiManager-AP-Standard ist ein öffentlich bekannter Protokollwert.

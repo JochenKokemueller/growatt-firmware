@@ -37,11 +37,11 @@ class PublicationTests(unittest.TestCase):
     def test_export_excludes_internal_documents_and_archives(self):
         for name in ["MEMORY.md", "AGENTS.md", "docs/handover/reference/source.bundle", "firmware-private/secret.json"]:
             path = self.repo / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_text("private")
-        (self.repo / "diagnostics").mkdir(); (self.repo / "diagnostics/public.py").write_text("print('public')\n")
+        (self.repo / "diagnostics").mkdir(); (self.repo / "diagnostics/battery_mode.py").write_text("print('public')\n")
         commit(self.repo)
         destination = init(self.root / "destination")
         export_tree(self.repo, destination)
-        self.assertTrue((destination / "diagnostics/public.py").exists())
+        self.assertTrue((destination / "diagnostics/battery_mode.py").exists())
         self.assertFalse((destination / "MEMORY.md").exists())
         self.assertFalse((destination / "docs/handover").exists())
         self.assertFalse((destination / "firmware-private").exists())
@@ -50,7 +50,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_export_refuses_symlink_and_binary_under_selected_path(self):
         (self.repo / "diagnostics").mkdir()
-        link = self.repo / "diagnostics/link.py"; link.symlink_to(self.root / "outside")
+        link = self.repo / "diagnostics/admin_client.py"; link.symlink_to(self.root / "outside")
         commit(self.repo); destination = init(self.root / "destination")
         with self.assertRaises(ValueError): export_tree(self.repo, destination)
         link.unlink(); link.write_bytes(b"\0binary"); commit(self.repo)
@@ -101,3 +101,21 @@ class PublicationTests(unittest.TestCase):
     def test_standard_cidr_definitions_are_public_but_host_addresses_are_private(self):
         self.assertEqual(categories(b"10.0.0.0/8 172.16.0.0/12 192.168.0.0/16", set()), set())
         self.assertIn("private_ipv4", categories("".join(["10", ".0.0.0"]).encode(), set()))
+
+    def test_deleted_forbidden_parent_file_is_rejected(self):
+        p = self.repo / "AGENTS.md"; p.write_text("public-looking text"); commit(self.repo)
+        p.unlink(); commit(self.repo)
+        self.assertTrue(audit_range(self.repo, self.base, ["absent-private-marker"])["findings"])
+
+    def test_deleted_private_filename_on_reused_base_blob_is_rejected(self):
+        (self.repo / "tests").mkdir()
+        p = self.repo / "tests/PRIVATE_FILENAME_SENTINEL.py"
+        p.write_bytes((self.repo / "README.md").read_bytes()); commit(self.repo)
+        p.unlink(); commit(self.repo)
+        findings = audit_range(self.repo, self.base, ["PRIVATE_FILENAME_SENTINEL"])["findings"]
+        self.assertTrue(findings)
+        self.assertTrue(any(f["kind"] == "path" for f in findings))
+
+    def test_unlisted_logs_and_nested_internal_files_are_excluded(self):
+        for name in ["diagnostics/session.log", "tests/device-capture.json", "tests/nested/MEMORY.md"]:
+            self.assertFalse(allowed(name), name)

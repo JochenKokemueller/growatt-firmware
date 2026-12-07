@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "devices": {
+    "UsbTestboard": "02:00:00:00:00:02",
+    "Esp12FAdapter": "02:00:00:00:00:01"
+  }
+}

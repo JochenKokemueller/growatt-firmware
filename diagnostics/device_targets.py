@@ -46,6 +46,23 @@ def load_targets(path):
             urls.add(key); macs.add(entry["mac"].lower())
         credentials = Path(data["credentials_file"])
         data["credentials_file"] = credentials if credentials.is_absolute() else path.parent / credentials
+        # This role anchor lives with the credentials, independently of editable
+        # connection targets. Never bootstrap it from the supplied URL/MAC pairs.
+        anchor = data["credentials_file"].with_name("device-identities.json")
+        anchor_mode = anchor.stat()
+        if (anchor.is_symlink() or not stat.S_ISREG(anchor_mode.st_mode)
+                or anchor_mode.st_mode & 0o077 or anchor.parent.stat().st_mode & 0o077
+                or anchor_mode.st_size > 16384):
+            raise ValueError()
+        identities = json.loads(anchor.read_text(), object_pairs_hook=unique_object)
+        if (type(identities) is not dict or set(identities) != {"schema", "devices"}
+                or type(identities["schema"]) is not int or identities["schema"] != 1
+                or type(identities["devices"]) is not dict or set(identities["devices"]) != set(PROFILES)):
+            raise ValueError()
+        for profile in PROFILES:
+            mac = identities["devices"][profile]
+            if type(mac) is not str or not MAC.fullmatch(mac) or mac.lower() != data["devices"][profile]["mac"].lower():
+                raise ValueError()
         return data
     except (OSError, ValueError, TypeError, KeyError):
         raise ValueError("Invalid private device inventory") from None

@@ -10,6 +10,7 @@ import sys
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from diagnostics.device_targets import load_targets
+from diagnostics.admin_client import AdminClient, AdminClientError, load_credentials
 
 
 def main():
@@ -20,9 +21,13 @@ def main():
     if args.duration < 150:
         parser.error("duration must be at least 150 seconds")
     try:
-        device = load_targets(args.config)["devices"]["UsbTestboard"]
-    except ValueError:
-        print("FAIL: invalid private device inventory", flush=True)
+        inventory = load_targets(args.config)
+        device = inventory["devices"]["UsbTestboard"]
+        credentials = load_credentials(inventory["credentials_file"], "UsbTestboard")
+        with AdminClient(device["url"], credentials) as client:
+            client.verify_identity(device["mac"], device["build_id"])
+    except (ValueError, AdminClientError):
+        print("FAIL: expected secure USB identity unavailable", flush=True)
         return 1
     started = time.monotonic()
     samples = 0
@@ -54,6 +59,12 @@ def main():
         if elapsed >= args.duration:
             break
         time.sleep(min(10, args.duration - elapsed))
+    try:
+        with AdminClient(device["url"], credentials) as client:
+            client.verify_identity(device["mac"], device["build_id"])
+    except AdminClientError:
+        print("FAIL: expected secure USB identity unavailable at completion", flush=True)
+        return 1
     print("PASS: normal USB firmware HTTP remained available for at least 150 seconds")
     return 0
 
