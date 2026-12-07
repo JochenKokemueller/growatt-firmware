@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Preview or explicitly apply supported MOD TL3-XH seasonal settings once."""
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+import urllib.parse
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from diagnostics.admin_client import AdminClient, AdminClientError, load_credentials
+from diagnostics.device_targets import load_targets
+
+SCHEDULE_STARTS = (3038, 3040, 3042, 3044, 3050, 3052, 3054, 3056, 3058)
+HOLDING = tuple(reg for start in SCHEDULE_STARTS for reg in (start, start + 1)) + (3048, 3049)
+
+
+def read_register(client, address, table="H"):
+    body = urllib.parse.urlencode({"operation": "R", "registerType": table,
+                                  "type": "16b", "reg": address, "val": ""}).encode()
+    status, raw = client._request("POST", "/postQueryModbus", body,
+                                  "application/x-www-form-urlencoded", authenticated=False)
+    if (status != 200 or client.content_type != "text/plain"
+            or not re.fullmatch(rb"[0-9]{1,5}", raw) or int(raw) > 65535):
+        raise AdminClientError("Register read unavailable")
+    return int(raw)
+
+
+def read_state(client):
+    state = {reg: read_register(client, reg) for reg in HOLDING}
+    state[3171] = read_register(client, 3171, "I")
+    state[3144] = read_register(client, 3144, "I")
+    if not 1 <= state[3048] <= 100 or state[3049] not in (0, 1) or state[3171] > 100:
+        raise AdminClientError("Invalid charge state")
+    return state
+
+
+def plan_changes(command, state):
+    """Only these documented operations can be generated; reserve is untouched."""
+    if any(state[start] & 0x8000 for start in SCHEDULE_STARTS[1:]):
+        raise AdminClientError("Another schedule is enabled; review it before switching")
+    if (state[3038], state[3039]) not in ((0, 0), (40960, 5947)):
+        raise AdminClientError("Unsupported first schedule; review it before switching")
+    wanted = [(3049, (0,)), (3038, (0, 0))] if command == "summer" else [
+        (3048, (100,)), (3049, (1,)), (3038, (40960, 5947))]
+    return [(reg, values) for reg, values in wanted
+            if any(state[reg + offset] != value for offset, value in enumerate(values))]
+
+
+def describe(state):
+    extra = any(state[start] & 0x8000 for start in SCHEDULE_STARTS[1:])
+    pair = (state[3038], state[3039])
+    mode = "mixed"
+    if not extra and pair == (0, 0) and state[3049] == 0:
+        mode = "summer"
+    if not extra and pair == (40960, 5947) and state[3049] == 1 and state[3048] == 100:
+        mode = "winter"
+    return {"mode": mode, "charge_target_percent": state[3048],
+            "grid_charge_enabled": bool(state[3049]), "soc_percent": state[3171],
+            "priority_code": state[3144], "other_schedule_enabled": extra}
+
+
+def write_setting(client, address, values):
+    fields = {"operation": "W", "registerType": "H", "type": "16b", "reg": address,
+              "val": values[0]}
+    if len(values) == 2:
+        fields.update(function=16, val2=values[1])
+        expected = f"Wrote 2 Holding Registers starting at {address} to values {values[0]}, {values[1]}!"
+    else:
+        fields["function"] = 6
+        expected = f"Wrote Holding Register {address} to a value of {values[0]}!"
+    status, raw = client.post_action("/postQueryModbus", urllib.parse.urlencode(fields).encode(), "text/plain")
+    if status != 200 or client.content_type != "text/plain" or raw != expected.encode():
+        raise AdminClientError("Write was not confirmed")
+    for offset, value in enumerate(values):
+        if read_register(client, address + offset) != value:
+            raise AdminClientError("Readback does not match")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("status", "summer", "winter"))
+    parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--apply", action="store_true", help="Explicitly write the displayed seasonal settings")
+    args = parser.parse_args(argv)
+    if args.command == "status" and args.apply:
+        parser.error("--apply requires summer or winter")
+    result = {"command": args.command, "apply": args.apply, "reserve_limit": "unchanged",
+              "writes_attempted": 0, "writes_confirmed": 0}
+    try:
+        inventory = load_targets(args.config)
+        device = inventory["devices"]["Esp12FAdapter"]
+        credentials = load_credentials(inventory["credentials_file"], "Esp12FAdapter")
+        with AdminClient(device["url"], credentials) as client:
+            client.verify_identity(device["mac"], device["build_id"])
+            state = read_state(client)
+            changes = [] if args.command == "status" else plan_changes(args.command, state)
+            result["plan"] = [{"register": reg, "values": list(values)} for reg, values in changes]
+            if args.apply:
+                for reg, values in changes:
+                    result["writes_attempted"] += 1
+                    write_setting(client, reg, values)
+                    result["writes_confirmed"] += 1
+                state = read_state(client)
+                if describe(state)["mode"] != args.command:
+                    raise AdminClientError("Final mode settings do not match")
+            result["state"] = describe(state)
+        result["outcome"] = "verified" if args.apply else "read_only"
+        print(json.dumps(result, sort_keys=True))
+        return 0
+    except (OSError, ValueError, TypeError, KeyError, AdminClientError):
+        result["outcome"] = "partial_change_possible" if result["writes_attempted"] else "no_write_attempted"
+        result["error"] = "Operation failed. Read the device state before any new action; no automatic retry."
+        print(json.dumps(result, sort_keys=True))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,3 +1,30 @@
+#include "AdapterDiagnostics.h"
+/*
+
+Add ESP8266 compiler to arduino IDE
+  - In your Arduino IDE, go to File -> Preferences
+  - Enter http://arduino.esp8266.com/stable/package_esp8266com_index.json into the "Additional Boards Manager URLs"
+
+Used Libs
+  - WiFiManager         by tzapu                  https://github.com/tzapu/WiFiManager
+  - PubSubClient        by Nick O´Leary           https://github.com/knolleary/pubsubclient
+  - DoubleResetDetector by Khai Hoang             https://github.com/khoih-prog/ESP_DoubleResetDetector
+  - ModbusMaster        by Doc Walker             https://github.com/4-20ma/ModbusMaster
+  - ArduinoJson         by Benoit Blanchon        https://github.com/bblanchon/ArduinoJson
+  - Preferences         by vshymanskyy            https://github.com/vshymanskyy/Preferences
+  - TeeLog              by Dirk-Willem van Gulik  https://github.com/dirkx/tee-log.git
+
+To install the used libraries, use the embedded library manager (Sketch -> Include Library -> Manage Libraries),
+or download them from github (Sketch -> Include Library -> Add .ZIP Library)
+
+Thanks to Jethro Kairys
+https://github.com/jkairys/growatt-esp8266
+
+File -> "Show verbose output during:" "compilation".
+This will show the path to the binary during compilation
+e.g. C:\Users\<username>\AppData\Local\Temp\arduino_build_533155
+*/
+
 #include "Config.h"
 #ifndef _SHINE_CONFIG_H_
 #error Please rename Config.h.example to Config.h
@@ -7,950 +34,624 @@
 #include <TLog.h>
 #include "Index.h"
 #include "Growatt.h"
+#include "ModbusWriteRequest.h"
+#include "AdminAccess.h"
+#include "AdminWrite.h"
+#include "ModbusReadReply.h"
+#include "AdminPage.h"
+#include "SecurePortal.h"
+#include "PortalReconnect.h"
 #include <Preferences.h>
 #include <WiFiManager.h>
-#include <StreamUtils.h>
 
-#ifdef ESP32
-#include <esp_task_wdt.h>
-#endif
+#include "AdminUpload.h"
 
 #if PINGER_SUPPORTED == 1
-#ifdef ESP8266
-#include <Pinger.h>
-#include <PingerResponse.h>
-#else
-#include <ESPping.h>  // ESP32 compatible ping library
-#endif
+    #include <Pinger.h>
+    #include <PingerResponse.h>
 #endif
 
 #if ENABLE_DOUBLE_RESET == 1
-#define ESP_DRD_USE_LITTLEFS true
-#define ESP_DRD_USE_EEPROM false
-#define DRD_TIMEOUT 10
-#define DRD_ADDRESS 0
-#include <ESP_DoubleResetDetector.h>
-DoubleResetDetector* drd;
+    #define ESP_DRD_USE_LITTLEFS    true
+    #define ESP_DRD_USE_EEPROM      false
+    #define DRD_TIMEOUT             10
+    #define DRD_ADDRESS             0
+    #include <ESP_DoubleResetDetector.h>
+    DoubleResetDetector* drd;
 #endif
 
 #if MQTT_SUPPORTED == 1
-#include "ShineMqtt.h"
+    #include "ShineMqtt.h"
 #endif
 
-#if OTA_SUPPORTED == 1
-#include <ArduinoOTA.h>
-#endif
-
-#if defined(DEFAULT_NTP_SERVER) && defined(DEFAULT_TZ_INFO)
-#include <time.h>
-extern "C" uint8_t sntp_getreachability(uint8_t);
+#if MQTT_SUPPORTED == 1
+    #ifdef MQTTS_ENABLED
+        WiFiClientSecure espClient;
+    #else
+        WiFiClient espClient;
+    #endif
+    ShineMqtt shineMqtt(espClient);
 #endif
 
 Preferences prefs;
 Growatt Inverter;
+AdminAccess adminAccess;
 bool StartedConfigAfterBoot = false;
 
-#if MQTT_SUPPORTED == 1
-#ifdef MQTTS_ENABLED
-WiFiClientSecure espClient;
-#else
-WiFiClient espClient;
-#endif
-ShineMqtt shineMqtt(espClient, Inverter);
-#endif
-
-#ifdef AP_BUTTON_PRESSED
+#if ENABLE_AP_BUTTON == 1 && defined(AP_BUTTON_PRESSED)
 byte btnPressed = 0;
 #endif
 
 #define NUM_OF_RETRIES 5
-boolean readoutSucceeded = false;
+char u8RetryCounter = NUM_OF_RETRIES;
 
 uint16_t u16PacketCnt = 0;
 #if PINGER_SUPPORTED == 1
-#ifdef ESP8266
-Pinger pinger;
-#endif
+    Pinger pinger;
 #endif
 
 #ifdef ESP8266
-ESP8266WebServer httpServer(80);
-#elif ESP32
-WebServer httpServer(80);
+    ESP8266WebServer httpServer(80);
+#elif defined(ESP32)
+    WebServer httpServer(80);
 #endif
 
-struct {
-  WiFiManagerParameter* hostname = NULL;
-  WiFiManagerParameter* static_ip = NULL;
-  WiFiManagerParameter* static_netmask = NULL;
-  WiFiManagerParameter* static_gateway = NULL;
-  WiFiManagerParameter* static_dns = NULL;
-#if MQTT_SUPPORTED == 1
-  WiFiManagerParameter* mqtt_server = NULL;
-  WiFiManagerParameter* mqtt_port = NULL;
-  WiFiManagerParameter* mqtt_topic = NULL;
-  WiFiManagerParameter* mqtt_user = NULL;
-  WiFiManagerParameter* mqtt_pwd = NULL;
+#if UPDATE_SUPPORTED == 1
+AdminUpload adminUpload;
 #endif
-  WiFiManagerParameter* syslog_ip = NULL;
-} customWMParams;
 
-static const struct {
-  const char* hostname = "/hostname";
-  const char* static_ip = "/staticip";
-  const char* static_netmask = "/staticnetmask";
-  const char* static_gateway = "/staticgateway";
-  const char* static_dns = "/staticdns";
+WiFiManager wm;
+SecurePortal securePortal;
 #if MQTT_SUPPORTED == 1
-  const char* mqtt_server = "/mqtts";
-  const char* mqtt_port = "/mqttp";
-  const char* mqtt_topic = "/mqttt";
-  const char* mqtt_user = "/mqttu";
-  const char* mqtt_pwd = "/mqttw";
-#endif
-  const char* syslog_ip = "/syslogip";
-  const char* force_ap = "/forceap";
-} ConfigFiles;
+    WiFiManagerParameter* custom_mqtt_server = NULL;
+    WiFiManagerParameter* custom_mqtt_port = NULL;
+    WiFiManagerParameter* custom_mqtt_topic = NULL;
+    WiFiManagerParameter* custom_mqtt_user = NULL;
+    WiFiManagerParameter* custom_mqtt_pwd = NULL;
 
-struct {
-  String hostname;
-  String static_ip;
-  String static_netmask;
-  String static_gateway;
-  String static_dns;
-#if MQTT_SUPPORTED == 1
-  MqttConfig mqtt;
+    const static char* serverfile = "/mqtts";
+    const static char* portfile = "/mqttp";
+    const static char* topicfile = "/mqttt";
+    const static char* userfile = "/mqttu";
+    const static char* secretfile = "/mqttw";
 #endif
-  String syslog_ip;
-  bool force_ap;
-} Config;
 
 #define CONFIG_PORTAL_MAX_TIME_SECONDS 300
 
-// -------------------------------------------------------
-// Set the red led in case of error
-// -------------------------------------------------------
-void updateRedLed() {
-  uint8_t state = 0;
-  if (!readoutSucceeded) {
-    state = 1;
-  }
-  if (Inverter.GetWiFiStickType() == Undef_stick) {
-    state = 1;
-  }
-#if MQTT_SUPPORTED == 1
-  if (shineMqtt.mqttEnabled() && !shineMqtt.mqttConnected()) {
-    state = 1;
-  }
-#endif
-  digitalWrite(LED_RT, state);
-}
+char JSONChars[MQTT_MAX_PACKET_SIZE] = "{\"InverterStatus\": -1 }";
 
 // -------------------------------------------------------
 // Check the WiFi status and reconnect if necessary
 // -------------------------------------------------------
-void WiFi_Reconnect() {
-  if (WiFi.status() != WL_CONNECTED) {
-    digitalWrite(LED_GN, 0);
+void WiFi_Reconnect()
+{
+    if (WiFi.status() != WL_CONNECTED)
+    {
+        digitalWrite(LED_GN, 0);
 
-    while (WiFi.status() != WL_CONNECTED) {
-      delay(200);
-      Log.print(F("x"));
-      digitalWrite(LED_RT,
-                   !digitalRead(LED_RT));  // toggle red led on WiFi (re)connect
+        if (!reconnectWithPortal(httpServer,
+            []() { return wm.autoConnect("GrowattConfig", APPassword); },
+            []() { ESP.restart(); })) return;
+
+        Log.print(F("local IP:"));
+        Log.println(WiFi.localIP());
+        Log.print(F("Hostname: "));
+        Log.println(HOSTNAME);
+
+        Log.println(F("WiFi reconnected"));
+
+        digitalWrite(LED_RT, 1);
     }
-
-    // todo: use Log
-    WiFi.printDiag(Serial);
-    Log.print(F("local IP:"));
-    Log.println(WiFi.localIP());
-    Log.print(F("Hostname: "));
-    Log.println(Config.hostname);
-
-    Log.println(F("WiFi reconnected"));
-
-    updateRedLed();
-  }
 }
 
 // Connection can fail after sunrise. The stick powers up before the inverter.
-// So the detection of the inverter will fail. If no inverter is detected, we
-// have to retry later (s. loop() ) The detection without running inverter will
-// take several seconds, because the ModBus-Lib has a timeout of 2s for each
-// read access (and we do several of them). The WiFi can crash during this
-// function. Perhaps we can fix this by using the callback function of the
-// ModBus-Lib
-void InverterReconnect(void) {
-  // Baudrate will be set here, depending on the version of the stick
-  Inverter.begin(Serial);
+// So the detection of the inverter will fail. If no inverter is detected, we have to retry later (s. loop() )
+// The detection without running inverter will take several seconds, because the ModBus-Lib has a timeout of 2s 
+// for each read access (and we do several of them). The WiFi can crash during this function. Perhaps we can fix 
+// this by using the callback function of the ModBus-Lib
+void InverterReconnect(void)
+{
+    // Baudrate will be set here, depending on the version of the stick
+    Inverter.begin(Serial);
 
-  if (Inverter.GetWiFiStickType() == ShineWiFi_S)
-    Log.println(F("ShineWiFi-S (Serial) found"));
-  else if (Inverter.GetWiFiStickType() == ShineWiFi_X)
-    Log.println(F("ShineWiFi-X (USB) found"));
-  else
-    Log.println(F("Error: Unknown Shine Stick"));
+    if (Inverter.GetWiFiStickType() == ShineWiFi_S)
+        Log.println(F("ShineWiFi-S (Serial) found"));
+    else if (Inverter.GetWiFiStickType() == ShineWiFi_X)
+        Log.println(F("ShineWiFi-X (USB) found"));
+    else
+        Log.println(F("Error: Unknown Shine Stick"));
 }
 
-void loadConfig();
-void saveConfig();
+#if MQTT_SUPPORTED == 1
+void loadConfig(MqttConfig* config);
+void saveConfig(MqttConfig* config);
 void saveParamCallback();
-void setupWifiManagerConfigMenu(WiFiManager& wm);
+void SetupMqttWifiManagerMenu(MqttConfig &mqttConfig);
 
-void loadConfig() {
-  Config.hostname = prefs.getString(ConfigFiles.hostname, DEFAULT_HOSTNAME);
-  Config.static_ip = prefs.getString(ConfigFiles.static_ip, "");
-  Config.static_netmask = prefs.getString(ConfigFiles.static_netmask, "");
-  Config.static_gateway = prefs.getString(ConfigFiles.static_gateway, "");
-  Config.static_dns = prefs.getString(ConfigFiles.static_dns, "");
-#if MQTT_SUPPORTED == 1
-  Config.mqtt.server = prefs.getString(ConfigFiles.mqtt_server, "");
-  Config.mqtt.port = prefs.getString(ConfigFiles.mqtt_port, "1883");
-  Config.mqtt.topic = prefs.getString(ConfigFiles.mqtt_topic, "energy/solar");
-  Config.mqtt.user = prefs.getString(ConfigFiles.mqtt_user, "");
-  Config.mqtt.pwd = prefs.getString(ConfigFiles.mqtt_pwd, "");
-#endif
-  Config.syslog_ip = prefs.getString(ConfigFiles.syslog_ip, "");
-  Config.force_ap = prefs.getBool(ConfigFiles.force_ap, false);
+void loadConfig(MqttConfig* config)
+{
+    config->mqttserver = prefs.getString(serverfile, "192.0.2.1");
+    config->mqttport = prefs.getString(portfile, "1883");
+    config->mqtttopic = prefs.getString(topicfile, "energy/solar");
+    config->mqttuser = prefs.getString(userfile, "");
+    config->mqttpwd = prefs.getString(secretfile, "");
 }
 
-void saveConfig() {
-  prefs.putString(ConfigFiles.hostname, Config.hostname);
-  prefs.putString(ConfigFiles.static_ip, Config.static_ip);
-  prefs.putString(ConfigFiles.static_netmask, Config.static_netmask);
-  prefs.putString(ConfigFiles.static_gateway, Config.static_gateway);
-  prefs.putString(ConfigFiles.static_dns, Config.static_dns);
-#if MQTT_SUPPORTED == 1
-  prefs.putString(ConfigFiles.mqtt_server, Config.mqtt.server);
-  prefs.putString(ConfigFiles.mqtt_port, Config.mqtt.port);
-  prefs.putString(ConfigFiles.mqtt_topic, Config.mqtt.topic);
-  prefs.putString(ConfigFiles.mqtt_user, Config.mqtt.user);
-  prefs.putString(ConfigFiles.mqtt_pwd, Config.mqtt.pwd);
-#endif
-  prefs.putString(ConfigFiles.syslog_ip, Config.syslog_ip);
+void saveConfig(MqttConfig* config)
+{
+    prefs.putString(serverfile, config->mqttserver);
+    prefs.putString(portfile, config->mqttport);
+    prefs.putString(topicfile, config->mqtttopic);
+    prefs.putString(userfile, config->mqttuser);
+    prefs.putString(secretfile, config->mqttpwd);
 }
 
-void saveParamCallback() {
-  Log.println(F("[CALLBACK] saveParamCallback fired"));
+void saveParamCallback()
+{
+    Log.println(F("[CALLBACK] saveParamCallback fired"));
+    MqttConfig config;
 
-  Config.hostname = customWMParams.hostname->getValue();
-  if (Config.hostname.isEmpty()) {
-    Config.hostname = DEFAULT_HOSTNAME;
-  }
-  Config.static_ip = customWMParams.static_ip->getValue();
-  Config.static_netmask = customWMParams.static_netmask->getValue();
-  Config.static_gateway = customWMParams.static_gateway->getValue();
-  Config.static_dns = customWMParams.static_dns->getValue();
-#if MQTT_SUPPORTED == 1
-  Config.mqtt.server = customWMParams.mqtt_server->getValue();
-  Config.mqtt.port = customWMParams.mqtt_port->getValue();
-  Config.mqtt.topic = customWMParams.mqtt_topic->getValue();
-  Config.mqtt.user = customWMParams.mqtt_user->getValue();
-  Config.mqtt.pwd = customWMParams.mqtt_pwd->getValue();
-#endif
-  Config.syslog_ip = customWMParams.syslog_ip->getValue();
+    config.mqttserver = custom_mqtt_server->getValue();
+    config.mqttport = custom_mqtt_port->getValue();
+    config.mqtttopic = custom_mqtt_topic->getValue();
+    config.mqttuser = custom_mqtt_user->getValue();
+    config.mqttpwd = custom_mqtt_pwd->getValue();
 
-  saveConfig();
+    saveConfig(&config);
 
-  Serial.println(F("[CALLBACK] saveParamCallback complete"));
+    Serial.println(F("[CALLBACK] saveParamCallback complete restarting ESP"));
+
+    ESP.restart();
 }
-
-#ifdef ENABLE_TELNET_DEBUG
-#include <TelnetSerialStream.h>
-TelnetSerialStream telnetSerialStream = TelnetSerialStream();
 #endif
 
-#ifdef ENABLE_WEB_DEBUG
-#include <WebSerialStream.h>
-WebSerialStream webSerialStream = WebSerialStream(8080);
-#endif
-
-#include <SyslogStream.h>
-SyslogStream syslogStream = SyslogStream();
-
-void configureLogging() {
+void setup()
+{
+    adminAccess.begin();
+    adminAccess.attach(httpServer);
+    AdapterDiagnostics::begin(httpServer, adminAccess);
 #ifdef ENABLE_SERIAL_DEBUG
-  Serial.begin(115200);
-  Log.disableSerial(false);
+    Serial.begin(115200);
+    Log.disableSerial(false);
 #else
-  Log.disableSerial(true);
+    Log.disableSerial(true);
 #endif
-#ifdef ENABLE_TELNET_DEBUG
-  Log.addPrintStream(std::make_shared<TelnetSerialStream>(telnetSerialStream));
-#endif
-#ifdef ENABLE_WEB_DEBUG
-  Log.addPrintStream(std::make_shared<WebSerialStream>(webSerialStream));
-#endif
-  if (!Config.syslog_ip.isEmpty()) {
-    syslogStream.setDestination(Config.syslog_ip.c_str());
-    // syslogStream.setRaw(true);
-    const std::shared_ptr<LOGBase> syslogStreamPtr =
-        std::make_shared<SyslogStream>(syslogStream);
-    Log.addPrintStream(syslogStreamPtr);
-    Log.print(F("syslog server ip: "));
-    Log.println(Config.syslog_ip);
-  }
-}
+    MDNS.begin(HOSTNAME);
+    Log.println("Setup()");
 
-void setupGPIO() {
-  pinMode(LED_GN, OUTPUT);
-  pinMode(LED_RT, OUTPUT);
-  pinMode(LED_BL, OUTPUT);
-}
+    #if ENABLE_DOUBLE_RESET == 1
+        drd = new DoubleResetDetector(DRD_TIMEOUT, DRD_ADDRESS);
+    #endif
 
-void setupWifiHost() {
-#ifdef ESP32
-  // ESP32 needs this here (before WiFi.mode) for core 2.0.0
-  WiFi.hostname(Config.hostname);
-#endif
-  WiFi.mode(WIFI_STA);  // explicitly set mode, esp defaults to STA+AP
-#ifdef ESP8266
-  // ESP8266 needs this here (after WiFi.mode)
-  WiFi.hostname(Config.hostname);
-#endif
-#if OTA_SUPPORTED == 0
-  MDNS.begin(Config.hostname);
-#endif
-  Log.print(F("setupWifiHost: hostname "));
-  Log.println(Config.hostname);
-}
+    pinMode(LED_GN, OUTPUT);
+    pinMode(LED_RT, OUTPUT);
+    pinMode(LED_BL, OUTPUT);
 
-void startWdt() {
-#ifdef ESP32
-  Log.println("Configuring WDT...");
-  esp_task_wdt_init(WDT_TIMEOUT, true);
-  esp_task_wdt_add(NULL);
-#endif
-}
+    #if MQTT_SUPPORTED == 1
+    prefs.begin("ShineWifi");
+    #endif
 
-void handleWdtReset(boolean mqttSuccess) {
-#if MQTT_SUPPORTED == 1
-  if (mqttSuccess) {
-    resetWdt();
-  } else {
-    if (!shineMqtt.mqttEnabled()) {
-      resetWdt();
-    }
-  }
-#else
-  resetWdt();
-#endif
-}
-
-void resetWdt() {
-#ifdef ESP32
-  Log.println(F("WDT timer restart ..."));
-  esp_task_wdt_reset();
-#endif
-}
-
-void setup() {
-  WiFiManager wm;
-
-  Log.println("Setup()");
-
-  setupGPIO();
-
-#if ENABLE_DOUBLE_RESET == 1
-  drd = new DoubleResetDetector(DRD_TIMEOUT, DRD_ADDRESS);
-#endif
-
-  prefs.begin("ShineWifi");
-
-  loadConfig();
-  configureLogging();
-  setupWifiHost();
-
-#if OTA_SUPPORTED == 1
-#if !defined(OTA_PASSWORD)
-#error "Please define an OTA_PASSWORD in Config.h"
-#endif
-  ArduinoOTA.setPassword(OTA_PASSWORD);
-  ArduinoOTA.setHostname(Config.hostname.c_str());
-  ArduinoOTA.begin();
-#endif
-
-  Log.begin();
-  startWdt();
-
-  setupWifiManagerConfigMenu(wm);
-
-  digitalWrite(LED_BL, 1);
-  digitalWrite(LED_RT, 0);
-  digitalWrite(LED_GN, 0);
-
-  // Set a timeout so the ESP doesn't hang waiting to be configured, for
-  // instance after a power failure
-
-  wm.setConfigPortalTimeout(CONFIG_PORTAL_MAX_TIME_SECONDS);
-
-  Log.print("force_ap: ");
-  Log.println(Config.force_ap);
-
-#ifdef AP_BUTTON_PRESSED
-  if (AP_BUTTON_PRESSED) {
-    Log.println(F("AP Button pressed during power up"));
-    Config.force_ap = true;
-  }
-#endif
-#if ENABLE_DOUBLE_RESET == 1
-  if (drd->detectDoubleReset()) {
+    #if ENABLE_DOUBLE_RESET == 1
+    if (drd->detectDoubleReset()) {
     Log.println(F("Double reset detected"));
-    Config.force_ap = true;
-  }
-#endif
-  if (Config.force_ap) {
-    prefs.putBool(ConfigFiles.force_ap, false);
-    wm.startConfigPortal("GrowattConfig", APPassword);
-    Log.println(F("GrowattConfig finished"));
-    digitalWrite(LED_BL, 0);
-    delay(3000);
-    ESP.restart();
-  }
-
-  // Set static ip
-  if (!Config.static_ip.isEmpty() && !Config.static_netmask.isEmpty()) {
-    IPAddress ip, netmask, gateway, dns;
-    ip.fromString(Config.static_ip);
-    netmask.fromString(Config.static_netmask);
-    gateway.fromString(Config.static_gateway);
-    dns.fromString(Config.static_dns);
-    Log.print(F("static ip: "));
-    Log.println(Config.static_ip);
-    Log.print(F("static netmask: "));
-    Log.println(Config.static_netmask);
-    Log.print(F("static gateway: "));
-    Log.println(Config.static_gateway);
-    Log.print(F("static dns: "));
-    Log.println(Config.static_dns);
-    if (!Config.static_dns.isEmpty()) {
-      wm.setSTAStaticIPConfig(ip, gateway, netmask, dns);
-    } else {
-      wm.setSTAStaticIPConfig(ip, gateway, netmask);
+        StartedConfigAfterBoot = true;
     }
-  }
+    #endif
 
-  // Automatically connect using saved credentials,
-  // if connection fails, it starts an access point with the specified name
-  // ("GrowattConfig")
-  int connect_timeout_seconds = 15;
-  wm.setConnectTimeout(connect_timeout_seconds);
-  bool res = wm.autoConnect("GrowattConfig",
-                            APPassword);  // password protected wificonfig ap
+    WiFi.hostname(HOSTNAME);
+    WiFi.mode(WIFI_STA); // explicitly set mode, esp defaults to STA+AP
 
-  if (!res) {
-    Log.println(F("Failed to connect WIFI"));
-    ESP.restart();
-  } else {
-    digitalWrite(LED_BL, 0);
-    // if you get here you have connected to the WiFi
-    Log.println(F("WIFI connected...yeey :)"));
-  }
-
-  while (WiFi.status() != WL_CONNECTED) {
-    WiFi_Reconnect();
-  }
+    Log.begin();
+    #if MQTT_SUPPORTED == 1
+        MqttConfig mqttConfig;
+        SetupMqttWifiManagerMenu(mqttConfig);
+    #endif
 
 #if MQTT_SUPPORTED == 1
-#ifdef MQTTS_ENABLED
-  espClient.setCACert(MQTTS_BROKER_CA_CERT);
-#endif
-  shineMqtt.mqttSetup(Config.mqtt);
-#endif
-
-  httpServer.on("/status", sendJsonSite);
-  httpServer.on("/uiStatus", sendUiJsonSite);
-  httpServer.on("/metrics", sendMetrics);
-  httpServer.on("/startAp", startConfigAccessPoint);
-  httpServer.on("/reboot", rebootESP);
-#if ENABLE_MODBUS_COMMUNICATION == 1
-  httpServer.on("/postCommunicationModbus", sendPostSite);
-  httpServer.on("/postCommunicationModbus_p", HTTP_POST, handlePostData);
-#endif
-  httpServer.on("/", sendMainPage);
-#ifdef ENABLE_WEB_DEBUG
-  httpServer.on("/debug", sendDebug);
-#endif
-  httpServer.onNotFound(handleNotFound);
-
-  Inverter.InitProtocol();
-  InverterReconnect();
-  httpServer.begin();
-
-#if defined(DEFAULT_NTP_SERVER) && defined(DEFAULT_TZ_INFO)
-#ifdef ESP32
-  configTime(0, 0, DEFAULT_NTP_SERVER);
-  setenv("TZ", DEFAULT_TZ_INFO, 1);
+    securePortal.install(wm, adminAccess, saveParamCallback);
 #else
-  configTime(DEFAULT_TZ_INFO, DEFAULT_NTP_SERVER);
+    securePortal.install(wm, adminAccess);
 #endif
-#endif
+
+    digitalWrite(LED_BL, 1);
+    // Set a timeout so the ESP doesn't hang waiting to be configured, for instance after a power failure
+    wm.setConfigPortalTimeout(CONFIG_PORTAL_MAX_TIME_SECONDS);
+    // Automatically connect using saved credentials,
+    // if connection fails, it starts an access point with the specified name ("GrowattConfig")
+    bool res = wm.autoConnect("GrowattConfig", APPassword); // password protected wificonfig ap
+
+    if (!res)
+    {
+        Log.println(F("Failed to connect"));
+        ESP.restart();
+    }
+    else
+    {
+        digitalWrite(LED_BL, 0);
+        //if you get here you have connected to the WiFi
+        Log.println(F("WIFI connected...yeey :)"));
+    }
+
+    while (WiFi.status() != WL_CONNECTED)
+    {
+        WiFi_Reconnect();
+    }
+
+    #if MQTT_SUPPORTED == 1
+        #ifdef MQTTS_ENABLED
+            espClient.setCACert(MQTTS_BROKER_CA_CERT);
+        #endif
+        shineMqtt.mqttSetup(mqttConfig);
+    #else
+        setupMenu(false);
+    #endif
+
+    httpServer.on("/status", SendJsonSite);
+    httpServer.on("/uistatus", SendUiJsonSite);
+    httpServer.on("/StartAp", HTTP_ANY, StartConfigAccessPoint);
+    httpServer.on("/admin", HTTP_ANY, []() { if (adminAccess.require(httpServer, AdminUse::View)) httpServer.send_P(200, "text/html", ADMIN_PAGE); });
+    httpServer.on("/admin/token", HTTP_ANY, []() { adminAccess.sendToken(httpServer); });
+    httpServer.on("/postQueryModbus", HTTP_POST, handlePostQuery);
+    httpServer.on("/", MainPage);
+    Inverter.InitProtocol();
+    InverterReconnect();
+    #if UPDATE_SUPPORTED == 1
+        adminUpload.install(httpServer, adminAccess);
+    #endif
+    httpServer.begin();
 }
 
-void setupWifiManagerConfigMenu(WiFiManager& wm) {
-  customWMParams.hostname = new WiFiManagerParameter(
-      "hostname", "hostname (no spaces or special chars)",
-      Config.hostname.c_str(), 30);
-  customWMParams.static_ip =
-      new WiFiManagerParameter("staticip", "ip", Config.static_ip.c_str(), 15);
-  customWMParams.static_netmask = new WiFiManagerParameter(
-      "staticnetmask", "netmask", Config.static_netmask.c_str(), 15);
-  customWMParams.static_gateway = new WiFiManagerParameter(
-      "staticgateway", "gateway", Config.static_gateway.c_str(), 15);
-  customWMParams.static_dns = new WiFiManagerParameter(
-      "staticdns", "dns", Config.static_dns.c_str(), 15);
 #if MQTT_SUPPORTED == 1
-  customWMParams.mqtt_server = new WiFiManagerParameter(
-      "mqttserver", "server", Config.mqtt.server.c_str(), 40);
-  customWMParams.mqtt_port =
-      new WiFiManagerParameter("mqttport", "port", Config.mqtt.port.c_str(), 6);
-  customWMParams.mqtt_topic = new WiFiManagerParameter(
-      "mqtttopic", "topic", Config.mqtt.topic.c_str(), 64);
-  customWMParams.mqtt_user = new WiFiManagerParameter(
-      "mqttusername", "username", Config.mqtt.user.c_str(), 40);
-  customWMParams.mqtt_pwd = new WiFiManagerParameter(
-      "mqttpassword", "password", Config.mqtt.pwd.c_str(), 64);
-#endif
-  customWMParams.syslog_ip = new WiFiManagerParameter(
-      "syslogip", "syslog server IP (leave blank for none)",
-      Config.syslog_ip.c_str(), 15);
-  wm.addParameter(customWMParams.hostname);
-#if MQTT_SUPPORTED == 1
-  wm.addParameter(new WiFiManagerParameter(
-      "<p><b>MQTT Settings</b> (leave server blank to disable)</p>"));
-  wm.addParameter(customWMParams.mqtt_server);
-  wm.addParameter(customWMParams.mqtt_port);
-  wm.addParameter(customWMParams.mqtt_topic);
-  wm.addParameter(customWMParams.mqtt_user);
-  wm.addParameter(customWMParams.mqtt_pwd);
-#endif
-  wm.addParameter(new WiFiManagerParameter(
-      "<p><b>Static IP</b> (leave blank for DHCP)</p>"));
-  wm.addParameter(customWMParams.static_ip);
-  wm.addParameter(customWMParams.static_netmask);
-  wm.addParameter(customWMParams.static_gateway);
-  wm.addParameter(customWMParams.static_dns);
-  wm.addParameter(new WiFiManagerParameter("<p><b>Advanced Settings</b></p>"));
-  wm.addParameter(customWMParams.syslog_ip);
+void SetupMqttWifiManagerMenu(MqttConfig &mqttConfig) {
+    loadConfig(&mqttConfig);
 
-  wm.setSaveParamsCallback(saveParamCallback);
+    custom_mqtt_server = new WiFiManagerParameter("server", "mqtt server", mqttConfig.mqttserver.c_str(), 40);
+    custom_mqtt_port = new WiFiManagerParameter("port", "mqtt port", mqttConfig.mqttport.c_str(), 6);
+    custom_mqtt_topic = new WiFiManagerParameter("topic", "mqtt topic", mqttConfig.mqtttopic.c_str(), 64);
+    custom_mqtt_user = new WiFiManagerParameter("username", "mqtt username", mqttConfig.mqttuser.c_str(), 40);
+    custom_mqtt_pwd = new WiFiManagerParameter("password", "mqtt password", mqttConfig.mqttpwd.c_str(), 64);
 
-  setupMenu(wm, true);
+    wm.addParameter(custom_mqtt_server);
+    wm.addParameter(custom_mqtt_port);
+    wm.addParameter(custom_mqtt_topic);
+    wm.addParameter(custom_mqtt_user);
+    wm.addParameter(custom_mqtt_pwd);
+    wm.setSaveParamsCallback(saveParamCallback);
+
+    setupMenu(true);
 }
+#endif
 
 /**
  * @brief create custom wifimanager menu entries
- *
+ * 
  * @param enableCustomParams enable custom params aka. mqtt settings
  */
-void setupMenu(WiFiManager& wm, bool enableCustomParams) {
-  Log.println(F("Setting up WiFiManager menu"));
-  std::vector<const char*> menu = {"wifi", "wifinoscan", "update"};
-  if (enableCustomParams) {
-    menu.push_back("param");
-  }
-  menu.push_back("sep");
-  menu.push_back("erase");
-  menu.push_back("restart");
-
-  wm.setMenu(menu);  // custom menu, pass vector
-}
-
-void sendJson(JsonDocument& doc) {
-  httpServer.setContentLength(measureJson(doc));
-  httpServer.send(200, "application/json", "");
-  WiFiClient client = httpServer.client();
-  WriteBufferingStream bufferedWifiClient{client, BUFFER_SIZE};
-  serializeJson(doc, bufferedWifiClient);
-}
-
-void sendJsonSite(void) {
-  if (!readoutSucceeded) {
-    httpServer.send(503, F("text/plain"), F("Service Unavailable"));
-    return;
-  }
-
-  DynamicJsonDocument doc(JSON_DOCUMENT_SIZE);
-  Inverter.CreateJson(doc, WiFi.macAddress(), Config.hostname);
-
-  sendJson(doc);
-}
-
-void sendUiJsonSite(void) {
-  DynamicJsonDocument doc(JSON_DOCUMENT_SIZE);
-  Inverter.CreateUIJson(doc, Config.hostname);
-
-  sendJson(doc);
-}
-
-void sendMetrics(void) {
-  if (!readoutSucceeded) {
-    httpServer.send(503, F("text/plain"), F("Service Unavailable"));
-    return;
-  }
-  static unsigned maxMetricsSize = 0;
-  String metrics;
-  if (maxMetricsSize) {
-    metrics.reserve(maxMetricsSize);
-  }
-
-  Inverter.CreateMetrics(metrics, WiFi.macAddress(), Config.hostname);
-
-  httpServer.setContentLength(metrics.length());
-  httpServer.send(200, "text/plain", "");
-  WiFiClient client = httpServer.client();
-  for (uint16_t i = 0; i < metrics.length(); i += TCP_MSS) {
-    int len = min(TCP_MSS, (int)metrics.length() - i);
-    client.write(metrics.c_str() + i, len);
-  }
-  maxMetricsSize = max(maxMetricsSize, metrics.length());
-}
-
-#if MQTT_SUPPORTED == 1
-boolean sendMqttJson(void) {
-  DynamicJsonDocument doc(JSON_DOCUMENT_SIZE);
-
-  Inverter.CreateJson(doc, WiFi.macAddress(), "");
-  return shineMqtt.mqttPublish(doc);
-}
-#endif
-
-void startConfigAccessPoint(void) {
-  char msg[384];
-
-  snprintf_P(msg, sizeof(msg),
-             PSTR("<html><body>Configuration access point started ...<br /><br "
-                  "/>Connect to Wifi: \"GrowattConfig\" with your password "
-                  "(default: \"growsolar\") and visit <a "
-                  "href='http://192.168.4.1'>192.168.4.1</a><br />The Stick "
-                  "will automatically go back to normal operation after a %d "
-                  "seconds</body></html>"),
-             CONFIG_PORTAL_MAX_TIME_SECONDS);
-  httpServer.send(200, "text/html", msg);
-  delay(2000);
-  StartedConfigAfterBoot = true;
-}
-
-void rebootESP(void) {
-  httpServer.send(200, F("text/html"),
-                  F("<html><body>Rebooting...</body></html>"));
-  delay(2000);
-  ESP.restart();
-}
-
-#ifdef ENABLE_WEB_DEBUG
-void sendDebug(void) {
-  httpServer.sendHeader("Location",
-                        "http://" + WiFi.localIP().toString() + ":8080/", true);
-  httpServer.send(302, "text/plain", "");
-}
-#endif
-
-void sendMainPage(void) { httpServer.send(200, "text/html", MAIN_page); }
-
-void sendPostSite(void) {
-  httpServer.send(200, "text/html", SendPostSite_page);
-}
-
-void handlePostData() {
-  char msg[256];
-  uint16_t u16Tmp;
-  uint32_t u32Tmp;
-
-  if (!httpServer.hasArg(F("reg")) || !httpServer.hasArg(F("val"))) {
-    // If the POST request doesn't have data
-    httpServer.send(400, F("text/plain"),
-                    F("400: Invalid Request"));  // The request is invalid, so
-                                                 // send HTTP status 400
-    return;
-  } else {
-    if (httpServer.arg(F("operation")) == "R") {
-      if (httpServer.arg(F("registerType")) == "I") {
-        if (httpServer.arg(F("type")) == "16b") {
-          if (Inverter.ReadInputReg(httpServer.arg(F("reg")).toInt(),
-                                    &u16Tmp)) {
-            snprintf_P(msg, sizeof(msg),
-                       PSTR("Read 16b input register %ld with value %d"),
-                       httpServer.arg("reg").toInt(), u16Tmp);
-          } else {
-            snprintf_P(
-                msg, sizeof(msg),
-                PSTR("Read 16b input register %ld impossible - not connected?"),
-                httpServer.arg("reg").toInt());
-          }
-        } else {
-          if (Inverter.ReadInputReg(httpServer.arg(F("reg")).toInt(),
-                                    &u32Tmp)) {
-            snprintf_P(msg, sizeof(msg),
-                       PSTR("Read 32b input register %ld with value %d"),
-                       httpServer.arg("reg").toInt(), u32Tmp);
-          } else {
-            snprintf_P(
-                msg, sizeof(msg),
-                PSTR("Read 32b input register %ld impossible - not connected?"),
-                httpServer.arg("reg").toInt());
-          }
-        }
-      } else {
-        if (httpServer.arg(F("type")) == "16b") {
-          if (Inverter.ReadHoldingReg(httpServer.arg(F("reg")).toInt(),
-                                      &u16Tmp)) {
-            snprintf_P(msg, sizeof(msg),
-                       PSTR("Read 16b holding register %ld with value %d"),
-                       httpServer.arg("reg").toInt(), u16Tmp);
-          } else {
-            snprintf_P(msg, sizeof(msg),
-                       PSTR("Read 16b holding register %ld impossible - not "
-                            "connected?"),
-                       httpServer.arg("reg").toInt());
-          }
-        } else {
-          if (Inverter.ReadHoldingReg(httpServer.arg(F("reg")).toInt(),
-                                      &u32Tmp)) {
-            snprintf_P(msg, sizeof(msg),
-                       PSTR("Read 32b holding register %ld with value %d"),
-                       httpServer.arg("reg").toInt(), u32Tmp);
-          } else {
-            snprintf_P(msg, sizeof(msg),
-                       PSTR("Read 32b holding register %ld impossible - not "
-                            "connected?"),
-                       httpServer.arg("reg").toInt());
-          }
-        }
-      }
-    } else {
-      if (httpServer.arg(F("registerType")) == "H") {
-        if (httpServer.arg(F("type")) == "16b") {
-          if (Inverter.WriteHoldingReg(httpServer.arg(F("reg")).toInt(),
-                                       httpServer.arg(F("val")).toInt())) {
-            snprintf_P(msg, sizeof(msg),
-                       PSTR("Wrote holding register %ld to a value of %ld!"),
-                       httpServer.arg("reg").toInt(),
-                       httpServer.arg("val").toInt());
-          } else {
-            snprintf_P(
-                msg, sizeof(msg),
-                PSTR("Writing holding register %ld to a value of %ld failed"),
-                httpServer.arg("reg").toInt(), httpServer.arg("val").toInt());
-          }
-        } else {
-          snprintf_P(msg, sizeof(msg),
-                     PSTR("Writing to double (32b) registers not supported"));
-        }
-      } else {
-        snprintf_P(msg, sizeof(msg),
-                   PSTR("It is not possible to write into input registers"));
-      }
+void setupMenu(bool enableCustomParams){
+    std::vector<const char*> menu = { "wifi","wifinoscan"};
+    if(enableCustomParams){
+        menu.push_back("param");
     }
-    httpServer.send(200, F("text/plain"), msg);
-    return;
-  }
+    menu.push_back("sep");
+    menu.push_back("erase");
+    menu.push_back("restart");
+    
+    wm.setMenu(menu); // custom menu, pass vector
 }
 
-bool sendSingleValue(void) {
-  if (!readoutSucceeded) {
-    httpServer.send(503, F("text/plain"), F("Service Unavailable"));
-    return true;
-  }
-  const String& key = httpServer.uri().substring(7);
-  double value;
-  if (Inverter.GetSingleValueByName(key, value)) {
-    httpServer.send(200, "text/plain", String(value));
-    return true;
-  }
-  return false;
+
+void SendJsonSite(void)
+{
+    JSONChars[0] = '\0';
+    Inverter.CreateJson(JSONChars, WiFi.macAddress().c_str());
+    httpServer.send(200, "application/json", JSONChars);
 }
 
-void handleNotFound() {
-  if (httpServer.uri().startsWith(F("/value/")) &&
-      httpServer.uri().length() > 7) {
-    if (sendSingleValue()) {
-      return;
+void SendUiJsonSite(void)
+{
+    JSONChars[0] = '\0';
+    Inverter.CreateUIJson(JSONChars);
+    httpServer.send(200, "application/json", JSONChars);
+}
+
+void StartConfigAccessPoint(void)
+{
+    if (httpServer.method() != HTTP_POST) { httpServer.send(405, "text/plain", "Method not allowed"); return; }
+    if (!adminAccess.require(httpServer, AdminUse::Mutate)) return;
+    httpServer.send(200, "text/plain", "Configuration access point requested");
+    StartedConfigAfterBoot = true;
+}
+
+void MainPage(void)
+{
+    httpServer.send(200, "text/html", MAIN_page);
+}
+
+void handlePostQuery()
+{
+    AdapterDiagnostics::phase(AdapterDiagnostics::HttpBegin, AdapterDiagnostics::Http);
+    char* msg;
+    uint16_t u16Tmp;
+    uint32_t u32Tmp;
+
+    msg = JSONChars;
+    msg[0] = 0;
+
+    const String contentType = httpServer.header("Content-Type");
+    const bool plainWrite = contentType.length() == 10 && contentType == "text/plain";
+    const String operation = httpServer.arg("operation");
+    if (!plainWrite && (!httpServer.hasArg("reg") || !httpServer.hasArg("val") ||
+        operation.length() != 1 || operation[0] != 'R'))
+    {
+        AdapterDiagnostics::phase(AdapterDiagnostics::ResponseBegin, AdapterDiagnostics::Http);
+        httpServer.send(400, "text/plain", "400: Invalid Request");
+        AdapterDiagnostics::phase(AdapterDiagnostics::ResponseEnd, AdapterDiagnostics::Http);
+        return;
     }
-  }
-  httpServer.send(404, F("text/plain"),
-                  String("Not found: " + httpServer.uri()));
-}
-
-#if defined(DEFAULT_NTP_SERVER) && defined(DEFAULT_TZ_INFO)
-void handleNTPSync() {
-  static unsigned long lastNTPSync = 0;
-  unsigned long now = millis();
-  // wait 1h between inverter time syncs and wait 60s after
-  // ESP startup for Wifi to connect and first NTP sync to happen.
-  if (now - lastNTPSync > 3600000 && now > 60000) {
-    int reachable = sntp_getreachability(0);
-    Log.print(F("NTP server: "));
-    Log.print(DEFAULT_NTP_SERVER);
-    Log.print(F(" reachable "));
-    Log.println(reachable & 1);
-    if (reachable & 1) {  // last SNTP request was successful
-      StaticJsonDocument<128> req, res;
-      char buff[32];
-      struct tm tm;
-      time_t t = time(NULL);
-      localtime_r(&t, &tm);
-      strftime(buff, sizeof(buff), "{\"value\":\"%Y-%m-%d %T\"}", &tm);
-      Log.print(F("Trying to set inverter datetime: "));
-      Log.println(buff);
-      Inverter.HandleCommand("datetime/set", (byte*)&buff, strlen(buff), req,
-                             res);
-      Log.println(res["message"].as<String>());
-    }
-    lastNTPSync = now;
-  }
-}
+    else
+    {
+        if (!plainWrite)
+        {
+            if (httpServer.arg("registerType") == "I")
+            {
+                if (httpServer.arg("type") == "16b")
+                {
+                    if (Inverter.ReadInputReg(httpServer.arg("reg").toInt(), &u16Tmp))
+                    {
+                        formatModbus16(msg, sizeof(JSONChars), u16Tmp);
+                    }
+                    else
+                    {
+                        sprintf(msg, "Read 16b Input register %ld impossible - not connected?", httpServer.arg("reg").toInt());
+                    }
+                }
+                else
+                {
+                    if (Inverter.ReadInputReg(httpServer.arg("reg").toInt(), &u32Tmp))
+                    {
+                        sprintf(msg, "%d", u32Tmp);
+                    }
+                    else
+                    {
+                        sprintf(msg, "Read 32b Input register %ld impossible - not connected?", httpServer.arg("reg").toInt());
+                    }
+                }
+            }
+            else
+            {
+                if (httpServer.arg("type") == "16b")
+                {
+                    if (Inverter.ReadHoldingReg(httpServer.arg("reg").toInt(), &u16Tmp))
+                    {
+                        formatModbus16(msg, sizeof(JSONChars), u16Tmp);
+                    }
+                    else
+                    {
+                        sprintf(msg, "Read 16b Holding register %ld impossible - not connected?", httpServer.arg("reg").toInt());
+                    }
+                }
+                else
+                {
+                    if (Inverter.ReadHoldingReg(httpServer.arg("reg").toInt(), &u32Tmp))
+                    {
+                        sprintf(msg, "%d", u32Tmp);
+                    }
+                    else
+                    {
+                        sprintf(msg, "Read 32b Holding register %ld impossible - not connected?", httpServer.arg("reg").toInt());
+                    }
+                }
+            }
+        }
+        else
+        {
+            const String body = httpServer.arg("plain");
+            const String contentLength = httpServer.header("Content-Length");
+#if defined(ESP8266)
+            const bool queryArguments = httpServer.args() != 0;
+#else
+            const bool queryArguments = httpServer.args() != 1 ||
+                httpServer.argName(0).length() != 5 || httpServer.argName(0) != "plain";
 #endif
+            const ModbusWriteBody input{body.c_str(), body.length(),
+                contentType.c_str(), contentType.length(), contentLength.c_str(),
+                contentLength.length(), queryArguments};
+            const auto outcome = dispatchAdminWrite(Inverter, input, []() { return adminAccess.require(httpServer, AdminUse::Mutate); }, GROWATT_CHARGE_WRITES_ONLY == 1);
+            if (outcome.status == AdminWriteStatus::GuardDenied) return;
+            if (outcome.status != AdminWriteStatus::Executed) {
+                httpServer.send(outcome.status == AdminWriteStatus::DeniedRegister ? 403 : 400, "text/plain", "Invalid or forbidden write request"); return;
+            }
+            const auto& request = outcome.request;
+            const uint8_t modbusResult = outcome.modbusResult;
+            if (modbusResult == 0x00)
+            {
+                if (request.function == 16)
+                    sprintf(msg, "Wrote 2 Holding Registers starting at %u to values %u, %u!",
+                        static_cast<unsigned>(request.address), static_cast<unsigned>(request.values[0]),
+                        static_cast<unsigned>(request.values[1]));
+                else
+                    sprintf(msg, "Wrote Holding Register %u to a value of %u!",
+                        static_cast<unsigned>(request.address), static_cast<unsigned>(request.values[0]));
+            }
+            else if (request.function == 16)
+            {
+                sprintf(msg, "Write Holding register pair %u/%u failed (Modbus error 0x%02X)",
+                    static_cast<unsigned>(request.address), static_cast<unsigned>(request.address + 1),
+                    static_cast<unsigned>(modbusResult));
+            }
+            else
+            {
+                sprintf(msg, "Write 16b Holding register %u failed (Modbus error 0x%02X)",
+                    static_cast<unsigned>(request.address), static_cast<unsigned>(modbusResult));
+            }
+        }
+        AdapterDiagnostics::phase(AdapterDiagnostics::ResponseBegin, AdapterDiagnostics::Http);
+        httpServer.send(200, "text/plain", msg);
+        AdapterDiagnostics::phase(AdapterDiagnostics::ResponseEnd, AdapterDiagnostics::Http);
+        return;
+    }
+}
+
+
+
+
 
 // -------------------------------------------------------
 // Main loop
 // -------------------------------------------------------
-unsigned long ButtonTimer = 0;
-unsigned long LEDTimer = 0;
-unsigned long RefreshTimer = 0;
-unsigned long WifiRetryTimer = 0;
+long ButtonTimer = 0;
+long LEDTimer = 0;
+long RefreshTimer = 0;
+long WifiRetryTimer = 0;
 
-void loop() {
-#if ENABLE_DOUBLE_RESET
-  drd->loop();
-#endif
+void loop()
+{
+    adminAccess.tick();
+    AdapterDiagnostics::loopTick();
+    #if ENABLE_DOUBLE_RESET
+        drd->loop();
+    #endif
 
-  Log.loop();
-  unsigned long now = millis();
+    Log.loop();
+    long now = millis();
+    char readoutSucceeded;
 
-#ifdef AP_BUTTON_PRESSED
-  if ((now - ButtonTimer) > BUTTON_TIMER) {
-    ButtonTimer = now;
+#if ENABLE_AP_BUTTON == 1 && defined(AP_BUTTON_PRESSED)
+    if ((now - ButtonTimer) > BUTTON_TIMER)
+    {
+        ButtonTimer = now;
 
-    if (AP_BUTTON_PRESSED) {
-      if (btnPressed > 5) {
-        Log.println(F("Handle press"));
-        StartedConfigAfterBoot = true;
-      } else {
-        btnPressed++;
-      }
-      Log.print(F("Btn pressed"));
-    } else {
-      btnPressed = 0;
-    }
-  }
-#endif
-
-  if (StartedConfigAfterBoot == true) {
-    Log.println("StartedConfigAfterBoot");
-    prefs.putBool(ConfigFiles.force_ap, true);
-    delay(3000);
-    ESP.restart();
-  }
-
-  WiFi_Reconnect();
-
-#if MQTT_SUPPORTED == 1
-  if (shineMqtt.mqttReconnect()) {
-    shineMqtt.loop();
-  }
-#endif
-
-  httpServer.handleClient();
-
-  // Toggle green LED with 1 Hz (alive)
-  // ------------------------------------------------------------
-  if ((now - LEDTimer) > LED_TIMER) {
-    if (WiFi.status() == WL_CONNECTED)
-      digitalWrite(LED_GN, !digitalRead(LED_GN));
-    else
-      digitalWrite(LED_GN, 0);
-
-    LEDTimer = now;
-  }
-
-  // InverterReconnect() takes a long time --> wifi will crash
-  // Do it only every two minutes
-  if ((now - WifiRetryTimer) > WIFI_RETRY_TIMER) {
-    if (Inverter.GetWiFiStickType() == Undef_stick) InverterReconnect();
-    WifiRetryTimer = now;
-  }
-
-  // Read Inverter every REFRESH_TIMER ms [defined in config.h]
-  // ------------------------------------------------------------
-  if ((now - RefreshTimer) > REFRESH_TIMER) {
-    if ((WiFi.status() == WL_CONNECTED) && (Inverter.GetWiFiStickType())) {
-      uint8_t u8RetryCounter = NUM_OF_RETRIES;
-      readoutSucceeded = false;
-      while ((u8RetryCounter) && !(readoutSucceeded)) {
-#if SIMULATE_INVERTER == 1
-        if (1)  // do it always
-#else
-        if (Inverter.ReadData())  // get new data from inverter
-#endif
+        if( AP_BUTTON_PRESSED )
         {
-          Log.println(F("ReadData() successful"));
-          u16PacketCnt++;
-          u8RetryCounter = NUM_OF_RETRIES;
-          boolean mqttSuccess = false;
-
-#if MQTT_SUPPORTED == 1
-          if (shineMqtt.mqttEnabled()) {
-            mqttSuccess = sendMqttJson();
-          }
-#endif
-          handleWdtReset(mqttSuccess);
-
-          // leave while-loop
-          readoutSucceeded = true;
-        } else {
-          Log.println(F("ReadData() NOT successful"));
-          if (u8RetryCounter) {
-            u8RetryCounter--;
-          } else {
-            Log.println(F("Retry counter"));
-#if MQTT_SUPPORTED == 1
-            shineMqtt.mqttPublish(String(F("{\"InverterStatus\": -1 }")));
-#endif
-          }
+            if (btnPressed > 5)
+            {
+                Log.println(F("Handle press"));
+                StartedConfigAfterBoot = true;
+            }
+            else
+            {
+                btnPressed++;
+            }
+            Log.print(F("Btn pressed"));
         }
-      }
-    }
-
-    updateRedLed();
-
-#if PINGER_SUPPORTED == 1
-    // frequently check if gateway is reachable
-    bool pingSuccess = false;
-#ifdef ESP8266
-    pingSuccess = pinger.Ping(GATEWAY_IP);
-#else
-    // ESP32 uses ESPping library with different API
-    // ping(host, count, interval_ms, size, timeout_ms)
-    String gatewayIP = GATEWAY_IP.toString();
-    ping(gatewayIP.c_str(), 1, 10, 32, 5000);  // Single ping with 5s timeout
-    // Note: ESPping library doesn't return bool, it prints to Serial
-    // For now, we'll skip the restart logic for ESP32
-    pingSuccess = true;  // Assume success for ESP32
-#endif
-
-    if (!pingSuccess) {
-      digitalWrite(LED_RT, 1);
-      delay(3000);
-      ESP.restart();
+        else
+        {
+            btnPressed = 0;
+        }
     }
 #endif
 
-#if defined(DEFAULT_NTP_SERVER) && defined(DEFAULT_TZ_INFO)
-    // set inverter datetime
-    handleNTPSync();
+    if (StartedConfigAfterBoot == true)
+    {
+        digitalWrite(LED_BL, 1);
+        httpServer.stop();
+        Log.println(F("Config after boot started"));
+        wm.setConfigPortalTimeout(CONFIG_PORTAL_MAX_TIME_SECONDS);
+        wm.startConfigPortal("GrowattConfig", APPassword);
+        digitalWrite(LED_BL, 0);
+        delay(3000);
+        ESP.restart();
+    }
+
+    WiFi_Reconnect();
+
+    #if MQTT_SUPPORTED == 1
+        if (shineMqtt.mqttReconnect())
+        {
+            shineMqtt.loop();
+        }
+    #endif
+
+    httpServer.handleClient();
+#if UPDATE_SUPPORTED == 1
+    adminUpload.poll();
 #endif
 
-    RefreshTimer = now;
-  }
+    // Toggle green LED with 1 Hz (alive)
+    // ------------------------------------------------------------
+    if ((now - LEDTimer) > LED_TIMER)
+    {
+        if (WiFi.status() == WL_CONNECTED)
+            digitalWrite(LED_GN, !digitalRead(LED_GN));
+        else
+            digitalWrite(LED_GN, 0);
 
-#if OTA_SUPPORTED == 1
-  // check for OTA updates
-  ArduinoOTA.handle();
-#else
-#ifndef ESP32
-  // Handle MDNS requests on ESP8266
-  MDNS.update();
-#endif
-#endif
+        LEDTimer = now;
+    }
+
+    // InverterReconnect() takes a long time --> wifi will crash
+    // Do it only every two minutes
+    if ((now - WifiRetryTimer) > WIFI_RETRY_TIMER)
+    {
+        if (Inverter.GetWiFiStickType() == Undef_stick)
+            InverterReconnect();
+        WifiRetryTimer = now;
+    }
+
+    // Read Inverter every REFRESH_TIMER ms [defined in config.h]
+    // ------------------------------------------------------------
+    if ((now - RefreshTimer) > REFRESH_TIMER)
+    {
+        if ((WiFi.status() == WL_CONNECTED) && (Inverter.GetWiFiStickType()))
+        {
+            AdapterDiagnostics::phase(AdapterDiagnostics::PollBegin, AdapterDiagnostics::Background);
+            readoutSucceeded = 0;
+            while ((u8RetryCounter) && !(readoutSucceeded))
+            {
+                #if SIMULATE_INVERTER == 1
+                if (1) // do it always
+                #else
+                if (Inverter.ReadData()) // get new data from inverter
+                #endif
+                {
+                    Log.println(F("ReadData() successful"));
+                    u16PacketCnt++;
+                    u8RetryCounter = NUM_OF_RETRIES;
+
+                    // Create JSON string
+                    JSONChars[0] = '\0';
+                    Inverter.CreateJson(JSONChars, WiFi.macAddress().c_str());
+
+                    #if MQTT_SUPPORTED == 1
+                    shineMqtt.mqttPublish(JSONChars);
+                    #endif
+
+                    digitalWrite(LED_RT, 0); // clear red led if everything is ok
+                    // leave while-loop
+                    readoutSucceeded = 1;
+                }
+                else
+                {
+                    Log.println(F("ReadData() NOT successful"));
+                    if (u8RetryCounter)
+                    {
+                        u8RetryCounter--;
+                    }
+                    else
+                    {
+                        Log.println(F("Retry counter"));
+                        sprintf(JSONChars, "{\"InverterStatus\": -1 }");
+                        #if MQTT_SUPPORTED == 1
+                            shineMqtt.mqttPublish(JSONChars);
+                        #endif
+                        digitalWrite(LED_RT, 1); // set red led in case of error
+                    }
+                }
+            }
+            u8RetryCounter = NUM_OF_RETRIES;
+            AdapterDiagnostics::phase(AdapterDiagnostics::PollEnd, AdapterDiagnostics::Background);
+        }
+
+        #if MQTT_SUPPORTED == 1
+        shineMqtt.updateMqttLed();
+        #endif
+
+        #if PINGER_SUPPORTED == 1
+            //frequently check if gateway is reachable
+            if (pinger.Ping(GATEWAY_IP) == false)
+                WiFi.disconnect();
+        #endif
+
+        RefreshTimer = now;
+    }
 }
