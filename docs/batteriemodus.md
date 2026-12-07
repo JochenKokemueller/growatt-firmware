@@ -51,7 +51,10 @@ Bei `--apply` wird ein gültiger abweichender Wert einmalig auf10 korrigiert,
 bevor Modusparameter geschrieben werden. Schon10 erzeugt keinen erneuten
 Auftrag. Alle übrigen Vorbedingungen werden vor dem ersten Write geprüft.
 Die Korrektur verlangt exakten Erfolgstext und sofortiges Rücklesen10;
-die abschließende Gesamtprüfung verlangt erneut10. Fehler oder spätere Drift
+die abschließende Gesamtprüfung liest H3067 als letztes Register und verlangt
+erneut10. Nach Beginn der Apply-Phase erscheint `state` nur bei vollständig
+gültiger Schlussaufnahme; bei Lesefehlern fehlt dieser Schlüssel statt einen
+veralteten Vorzustand als aktuellen Zustand auszugeben. Fehler oder spätere Drift
 führen zum Abbruch, ohne zweite Korrektur, Wiederholung oder Rücksetzung.
 Holding3082 wird nicht geschrieben; es kann bei XH die Backup-Box steuern.
 Diese Grenze ist weder eine Notstromreserve-Einstellung noch eine Garantie

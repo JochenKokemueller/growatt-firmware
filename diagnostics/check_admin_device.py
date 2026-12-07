@@ -68,7 +68,7 @@ def main():
                         ok=status==403 and not events
                         name=f'minimum SOC {value} rejected without UART'
                     else:
-                        ok=status==200 and reply_type=='text/plain' and raw==b'Write 16b Holding register 3067 failed (Modbus error 0xE2)' and len(events)==2 and all(e[3:7]==[4,6,3067,1] for e in events) and events[-1][7]==226
+                        ok=status==200 and reply_type=='text/plain' and raw==b'Write 16b Holding register 3067 failed (Modbus error 0xE2)' and len(events)==2 and all(e[3:7]==[4,6,3067,1] for e in events) and [e[2] for e in events]==[11,12] and [e[7] for e in events]==[0,226]
                         name='minimum SOC 10: real UART E2 without inverter'
                     rows.append({'test':name,'http_status':status,'ok':ok})
                     if not ok:raise AdminClientError('Unexpected minimum SOC spare policy result')

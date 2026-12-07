@@ -42,14 +42,20 @@ def read_register(client, address, table="H"):
     return int(raw)
 
 
-def read_state(client):
+def read_minimum_soc(client):
     minimum = read_register(client, MINIMUM_SOC_REGISTER)
     if not 1 <= minimum <= 100:
         raise AdminClientError("Invalid minimum SOC")
-    state = {MINIMUM_SOC_REGISTER: minimum}
+    return minimum
+
+
+def read_state(client, *, minimum_last=False):
+    state = {} if minimum_last else {MINIMUM_SOC_REGISTER: read_minimum_soc(client)}
     state.update({reg: read_register(client, reg) for reg in HOLDING})
     state[3171] = read_register(client, 3171, "I")
     state[3144] = read_register(client, 3144, "I")
+    if minimum_last:
+        state[MINIMUM_SOC_REGISTER] = read_minimum_soc(client)
     if not 1 <= state[3048] <= 100 or state[3049] not in (0, 1) or state[3171] > 100:
         raise AdminClientError("Invalid charge state")
     return state
@@ -121,11 +127,12 @@ def main(argv=None):
             changes = [] if args.command == "status" else plan_changes(args.command, state)
             result["plan"] = [{"register": reg, "values": list(values)} for reg, values in changes]
             if args.apply:
+                result.pop("state")
                 for reg, values in changes:
                     result["writes_attempted"] += 1
                     write_setting(client, reg, values)
                     result["writes_confirmed"] += 1
-                state = read_state(client)
+                state = read_state(client, minimum_last=True)
                 result["state"] = describe(state)
                 if state[MINIMUM_SOC_REGISTER] != MINIMUM_SOC_TARGET:
                     raise AdminClientError("Final minimum SOC does not match")

@@ -225,3 +225,37 @@ class BatteryModeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout)["error_code"], "other_schedule_enabled")
         self.assertEqual(self.writes, []); self.assertEqual(self.tokens, [])
+
+    def test_drift_during_final_other_register_reads_is_detected(self):
+        owner = self
+
+        class DriftingRegisters(dict):
+
+            def get(self, key, default=None):
+                if key == 3038 and len(owner.writes) == 3 and (owner.reads.count(3038) == 3):
+                    self[3067] = 20
+                return super().get(key, default)
+        self.registers = DriftingRegisters(self.registers)
+        result = self.run_cli('winter', True)
+        self.assertEqual(self.registers[3067], 20)
+        data = json.loads(result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(data['state']['minimum_soc_percent'], 20)
+        self.assertFalse(data['state']['minimum_soc_policy_met'])
+        self.assertEqual(data['outcome'], 'partial_change_possible')
+        self.assertEqual(self.writes, [(3048, [100]), (3049, [1]), (3038, [40960, 5947])])
+        self.assertEqual(self.reads[-1], 3067)
+
+    def test_invalid_final_minimum_never_reports_initial_state_as_current(self):
+        for initial, drift in [(10, 0), (9, 'PRIVATE_RESPONSE_SENTINEL')]:
+            self.final_minimum_drift = drift
+            self.writes.clear()
+            self.tokens.clear()
+            self.registers.update({3067: initial, 3048: 80, 3049: 0, 3038: 0, 3039: 0})
+            result = self.run_cli('winter', True)
+            data = json.loads(result.stdout)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertNotIn('state', data)
+            self.assertEqual(data['outcome'], 'partial_change_possible')
+            self.assertEqual(data['writes_confirmed'], len(self.writes))
+            self.assertEqual([x for x in self.writes if x[0] == 3067], [] if initial == 10 else [(3067, [10])])

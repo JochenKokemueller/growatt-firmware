@@ -190,3 +190,31 @@ class ClientTests(unittest.TestCase):
    with ObservedClient('http://127.0.0.1:'+str(self.server.server_port),CREDS) as c:
     c.verify_identity(VALID['mac'],VALID['build_id']);c.upload_firmware(image)
     self.assertEqual(observed,[60.0]);self.assertEqual(c.connection.sock.gettimeout(),8.0)
+
+ def test_duplicate_end_never_proves_uart_start(self):
+  from test_device_targets import inventory,write_fixture_identities
+  type(self).mode = 'uart'
+  type(self).payload['build_id'] = 'secure-test-usb'
+
+  class DuplicateEnd(list):
+
+   def append(self, event):
+    if event[5] == 3067 and event[2] == 11:
+     event[2] = 12
+     event[7] = 226
+    super().append(event)
+  type(self).payload['events'] = DuplicateEnd(self.payload['events'])
+  with tempfile.TemporaryDirectory() as d:
+   p = Path(d) / 'devices.json'
+   p.write_text(json.dumps({'schema': 1, 'devices': {'UsbTestboard': dict(CREDS), 'Esp12FAdapter': {'username': 'admin', 'password': 'C' * 32, 'ap_password': 'D' * 32}}}))
+   p.chmod(0o600)
+   write_fixture_identities(d)
+   data = inventory()
+   data['devices']['UsbTestboard'].update(url='http://127.0.0.1:' + str(self.server.server_port), build_id='secure-test-usb')
+   data['credentials_file'] = str(p)
+   target = Path(d) / 'targets.json'
+   target.write_text(json.dumps(data))
+   target.chmod(0o600)
+   result = subprocess.run([sys.executable, 'diagnostics/check_admin_device.py', '--config', str(target), '--profile', 'UsbTestboard', '--uart-test'], capture_output=True, text=True)
+   self.assertEqual(self.minimum_values, [9, 11, 10])
+   self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
