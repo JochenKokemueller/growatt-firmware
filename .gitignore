@@ -22,3 +22,7 @@ firmware-private/
 
 # Python verification bytecode
 __pycache__/
+
+# Local verification artifacts
+.build-logs/
+.superpowers/

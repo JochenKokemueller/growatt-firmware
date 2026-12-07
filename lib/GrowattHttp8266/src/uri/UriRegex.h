@@ -37,7 +37,7 @@ class UriRegex : public Uri {
                 // matches
                 pathArgs.clear();
 
-                unsigned int g = 1; 
+                unsigned int g = 1;
                 for (; g < REGEX_MAX_GROUPS; g++) {
                     if (groupArray[g].rm_so == (long int)-1)
                         break;  // No more groups

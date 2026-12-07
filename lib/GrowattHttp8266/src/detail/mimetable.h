@@ -39,7 +39,7 @@ enum type
 
 struct Entry
 {
-  const char * endsWith; 
+  const char * endsWith;
   const char * mimeType;
 };
 

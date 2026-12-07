@@ -21,4 +21,3 @@ class ReplyStream final : public Stream {
   std::vector<uint8_t> received_;
   size_t cursor_ = 0;
 };
-

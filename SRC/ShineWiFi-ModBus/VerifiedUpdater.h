@@ -8,7 +8,7 @@ class VerifiedUpdaterClass {
     using THandlerFunction_Progress = std::function<void(size_t, size_t)>;
     using THandlerFunction_Error = std::function<void(uint8_t)>;
     using THandlerFunction = std::function<void()>;
-  
+
     VerifiedUpdaterClass();
     ~VerifiedUpdaterClass();
 
@@ -171,7 +171,7 @@ class VerifiedUpdaterClass {
     bool _verifyHeader(uint8_t data);
     bool _verifyEnd();
 
-    void _setError(int error);    
+    void _setError(int error);
 
     bool _async = false;
     uint8_t _error = 0;

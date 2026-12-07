@@ -28,3 +28,7 @@ Antwortzustand wird vor dem Parser initialisiert, damit bereits dort gesendete
 Uploadablehnungen keine Länge/Chunking-/Antwortheader einer früheren Anfrage erben.
 Der am Ersatzboard reproduzierte Fehler wird durch tatsächliche Dispatchkörper
 und den tatsächlichen ESP8266-Antwortformatter im Hosttest abgedeckt.
+
+Die öffentlichen Quellen enthalten zusätzlich normalisierte nachgestellte Leerzeichen.
+`upstream-sources.json` bezeichnet weiterhin die ursprünglichen Upstream-Dateien,
+nicht Prüfsummen der hier angepassten Kopien.
