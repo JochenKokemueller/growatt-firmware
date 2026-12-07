@@ -6,6 +6,10 @@ Grundlage ist [OpenInverterGateway](https://github.com/OpenInverterGateway/OpenI
 ursprünglich Growatt_ShineWiFi von otti. Herkunft und Lizenzen bleiben in
 `LICENSE` und [lib/README.md](lib/README.md) erhalten.
 
+Dieser Branch veröffentlicht eine eigenständig weiterentwickelte, geprüfte
+Firmwarefamilie. Er ist kein vollständiger Abgleich mit dem aktuellen
+Funktionsumfang des Upstreams; die unterstützten Profile stehen unten.
+
 ## Bauen und konfigurieren
 
 ```bash
