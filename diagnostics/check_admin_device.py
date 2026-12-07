@@ -58,6 +58,20 @@ def main():
                 if not ok:raise AdminClientError('Unexpected authorized spare UART result')
                 before=after;status,_=c._request('POST','/postQueryModbus',PAIR,'text/plain',{'X-Growatt-CSRF':token});after=c.get_diagnostic();ok=status==403 and not direct_writes(before,after);rows.append({'test':'replayed token rejected without UART','ok':ok})
                 if not ok:raise AdminClientError('Replay policy failure')
+                for value in (9,11,10):
+                    body=f'operation=W&registerType=H&type=16b&function=6&reg=3067&val={value}'.encode()
+                    token=c.get_token();before=c.get_diagnostic()
+                    status,raw=c._request('POST','/postQueryModbus',body,'text/plain',{'X-Growatt-CSRF':token})
+                    reply_type=c.content_type
+                    after=c.get_diagnostic();events=direct_writes(before,after)
+                    if value!=10:
+                        ok=status==403 and not events
+                        name=f'minimum SOC {value} rejected without UART'
+                    else:
+                        ok=status==200 and reply_type=='text/plain' and raw==b'Write 16b Holding register 3067 failed (Modbus error 0xE2)' and len(events)==2 and all(e[3:7]==[4,6,3067,1] for e in events) and events[-1][7]==226
+                        name='minimum SOC 10: real UART E2 without inverter'
+                    rows.append({'test':name,'http_status':status,'ok':ok})
+                    if not ok:raise AdminClientError('Unexpected minimum SOC spare policy result')
             last=c.get_diagnostic()
             if last['uptime_ms']<first['uptime_ms']:raise AdminClientError('Unexpected reset during acceptance')
         print(json.dumps({'exit_code':0,'identity_verified':True,'uart_test':a.uart_test,'cases':rows}));print('PASS: expected authenticated adapter access policy received');return 0

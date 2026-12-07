@@ -45,4 +45,16 @@ static void test_secure_runtime_requires_admin_and_ap(){
  assert(adminCredentialsEnabled("admin","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"));
  assert(!adminCredentialsEnabled("","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"));
 }
-int main(){test_secure_runtime_requires_admin_and_ap();test_policy_requires_auth_before_token();test_host_origin_exact_match();test_portal_requires_local_ap_interface();test_token_once_expiry_and_wrap();test_restricted_write_values();puts("PASS: 6 admin policy groups");}
+static void test_minimum_soc_exact_ten_only(){
+ for(uint16_t value:{0,1,9,10,11,100,65535}){
+  ModbusWriteRequest r{6,3067,{value,0},1};
+  assert(allowChargeWrite(r,true)==(value==10));
+  assert(allowChargeWrite(r,false));
+ }
+ for(uint16_t address:{3066,3068,3082}){
+  ModbusWriteRequest r{6,address,{10,0},1};assert(!allowChargeWrite(r,true));
+ }
+ ModbusWriteRequest pair{16,3067,{10,10},2};assert(!allowChargeWrite(pair,true));
+ ModbusWriteRequest invalidCount{6,3067,{10,10},2};assert(!allowChargeWrite(invalidCount,true));
+}
+int main(){test_secure_runtime_requires_admin_and_ap();test_policy_requires_auth_before_token();test_host_origin_exact_match();test_portal_requires_local_ap_interface();test_token_once_expiry_and_wrap();test_restricted_write_values();test_minimum_soc_exact_ten_only();puts("PASS: 7 admin policy groups");}

@@ -42,9 +42,20 @@ python3 diagnostics/battery_mode.py winter --config firmware-private/device-targ
 | Sommer | Netzladung aus, Battery-First-Fenster1 aus; normaler Eigenverbrauch |
 | Winter | Ladeziel100%, Netzladung erlaubt, Battery First00:00–23:59 |
 
-Die vorhandene Entlade-/Reservegrenze wird in beiden Modi **nicht geändert**.
-Das Skript stellt insbesondere keinen Mindest-SOC von9oder10% ein. Die Ausgabe
-`reserve_limit: unchanged` bezeichnet diese bewusste Begrenzung.
+Beide Modi verlangen eine feste netzbezogene Entladegrenze von **10%**
+(Holding3067 für das unterstützte MOD TL3-XH). Status und Vorschau lesen diese
+Grenze zuerst und zeigen `minimum_soc_target_percent: 10` sowie den Istwert
+`state.minimum_soc_percent` und `state.minimum_soc_policy_met`. Werte außerhalb
+1–100 oder nichtnumerische Antworten führen ohne Schreibauftrag zum Abbruch.
+Bei `--apply` wird ein gültiger abweichender Wert einmalig auf10 korrigiert,
+bevor Modusparameter geschrieben werden. Schon10 erzeugt keinen erneuten
+Auftrag. Alle übrigen Vorbedingungen werden vor dem ersten Write geprüft.
+Die Korrektur verlangt exakten Erfolgstext und sofortiges Rücklesen10;
+die abschließende Gesamtprüfung verlangt erneut10. Fehler oder spätere Drift
+führen zum Abbruch, ohne zweite Korrektur, Wiederholung oder Rücksetzung.
+Holding3082 wird nicht geschrieben; es kann bei XH die Backup-Box steuern.
+Diese Grenze ist weder eine Notstromreserve-Einstellung noch eine Garantie
+für einen jederzeit physisch verfügbaren SOC von mindestens10%.
 
 Vor Änderungen prüft das Skript die genaue Geräteidentität und alle neun
 XH-Zeitfenster. Andere aktivierte Fenster und eine unbekannte Konfiguration
@@ -56,7 +67,8 @@ Zeitfenstern meldet die Vorschau `other_schedule_enabled`, bei einem
 unbekannten ersten Fenster `unsupported_first_schedule`, jeweils mit einem
 festen erklärenden Fehlertext und ohne Schreibauftrag.
 
-Exit0 bestätigt bei `--apply` die gespeicherten Modusparameter. Er beweist
+Exit0 bestätigt bei `--apply` die gespeicherten Modusparameter und die
+zurückgelesene Entladegrenze10%. Er beweist
 weder tatsächliches Laden/Entladen noch das Erreichen einer Reserve.
 Leistung, SOC und Ersatzstromverhalten müssen getrennt beobachtet werden.
 Ohne `--apply` bedeutet Exit0 eine gültige Leseprüfung/Vorschau.

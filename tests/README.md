@@ -44,6 +44,11 @@ Debugport. `--uart-test` löst zusätzlich echte Schreibprüfungen aus, ist nur
 mit der konfigurierten UsbTestboard-Bindung zulässig und darf nur am physisch
 vom Wechselrichter getrennten Ersatzboard verwendet werden. Die lokale
 Zielkonfiguration ersetzt keine Prüfung dieser physischen Trennung.
+Zusätzlich zum Paar3038/3039 prüft diese Option H3067:9und11 müssen ohne UART
+abgelehnt werden; genau ein FC6-Auftrag mit10 muss am getrennten Board in
+E2 enden. Das belegt Dispatch/UART, keine erfolgreiche SOC-Änderung.
+Die Hosttests prüfen den exakten FC6-Frame samt CRC und Echo sowie CLI-
+Korrekturen von9/20 auf10, fehlerhafte Bestätigungen und spätere Drift.
 Der Runtime-Checker beobachtet dieses Ersatzboard mindestens 150 Sekunden
 und prüft zusätzlich anfangs und abschließend dessen authentisierte Build-ID.
 

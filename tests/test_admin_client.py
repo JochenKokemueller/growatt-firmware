@@ -1,4 +1,4 @@
-import base64,json,tempfile,threading,unittest,socket,subprocess,sys
+import base64,json,tempfile,threading,unittest,socket,subprocess,sys,urllib.parse
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from diagnostics.admin_client import AdminClient,AdminClientError,load_credentials
@@ -21,8 +21,8 @@ class ClientTests(unittest.TestCase):
  def setUpClass(cls):
   class Handler(BaseHTTPRequestHandler):
    protocol_version='HTTP/1.1'
-   def reply(self,status,body):
-    body=body.encode();self.send_response(status);self.send_header('Content-Type',cls.content_type);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+   def reply(self,status,body,mime=None):
+    body=body.encode();self.send_response(status);self.send_header('Content-Type',mime or cls.content_type);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
    def do_GET(self):
     cls.paths.append(self.path)
     cls.requests.append((self.path,self.headers.get('Authorization'),self.client_address))
@@ -32,12 +32,34 @@ class ClientTests(unittest.TestCase):
     expected='Basic '+base64.b64encode(b'admin:'+b'A'*32).decode()
     if self.headers.get('Authorization')!=expected:self.reply(401,'{}');return
     if self.path=='/__adapter_diag':self.reply(200,json.dumps(cls.payload));return
-    if self.path=='/admin/token':self.reply(200,json.dumps({'token':'a'*32}));return
+    if self.path=='/admin/token':
+     token=f'{len(cls.tokens)+1:032x}' if cls.mode=='uart' else 'a'*32
+     cls.tokens.append(token);self.reply(200,json.dumps({'token':token}));return
     if self.path in ['/firmware','/admin']:self.reply(200,'{}');return
     if self.path=='/StartAp':self.reply(405,'{}');return
     self.reply(404,'{}')
    def do_POST(self):
-    cls.writes+=1;cls.paths.append(self.path);self.rfile.read(int(self.headers['Content-Length']));cls.token_seen=self.headers.get('X-Growatt-CSRF')
+    cls.writes+=1;cls.paths.append(self.path);body=self.rfile.read(int(self.headers['Content-Length']));cls.token_seen=self.headers.get('X-Growatt-CSRF')
+    if cls.mode=='uart':
+     fields=urllib.parse.parse_qs(body.decode())
+     if self.path!='/postQueryModbus':self.reply(404,'Not found','text/plain');return
+     if fields.get('operation')==['R']:
+      self.reply(200,'Read 16b Input register 3171 impossible - not connected?','text/plain');return
+     expected='Basic '+base64.b64encode(b'admin:'+b'A'*32).decode()
+     if self.headers.get('Authorization')!=expected:self.reply(401,'Unauthorized','text/plain');return
+     if cls.token_seen not in cls.tokens or cls.token_seen in cls.consumed:
+      self.reply(403,'Forbidden','text/plain');return
+     cls.consumed.add(cls.token_seen)
+     reg=int(fields['reg'][0]);value=int(fields['val'][0]);fn=int(fields['function'][0]);count=2 if fn==16 else 1
+     if reg==3067:
+      cls.minimum_values.append(value)
+      if value!=10:self.reply(403,'Forbidden','text/plain');return
+     elif reg!=3038:self.reply(403,'Forbidden','text/plain');return
+     seq=cls.payload['events'][-1][0]
+     for offset,event,result in [(1,11,0),(2,12,226)]:
+      cls.payload['events'].append([seq+offset,1200,event,4,fn,reg,count,result,0,0])
+     message='Write Holding register pair 3038/3039 failed (Modbus error 0xE2)' if fn==16 else 'Write 16b Holding register 3067 failed (Modbus error 0xE2)'
+     self.reply(200,message,'text/plain');return
     if cls.mode=='lost':self.close_connection=True;self.connection.shutdown(socket.SHUT_RDWR);self.connection.close();return
     self.reply(200,'{}')
    def log_message(self,*args):pass
@@ -49,7 +71,7 @@ class ClientTests(unittest.TestCase):
   cls.server=ThreadingHTTPServer(('127.0.0.1',0),Handler);cls.thread=threading.Thread(target=cls.server.serve_forever,daemon=True);cls.thread.start()
  @classmethod
  def tearDownClass(cls):cls.server.shutdown();cls.server.server_close();cls.thread.join();cls.trap.shutdown();cls.trap.server_close();cls.trap_thread.join()
- def setUp(self):type(self).writes=0;type(self).paths=[];type(self).requests=[];type(self).status_payload={'Mac':VALID['mac'],'Cnt':1};type(self).token_seen=None;type(self).mode='normal';type(self).trap_hits=0;type(self).content_type='application/json';type(self).payload=json.loads(json.dumps(VALID))
+ def setUp(self):type(self).writes=0;type(self).paths=[];type(self).requests=[];type(self).status_payload={'Mac':VALID['mac'],'Cnt':1};type(self).tokens=[];type(self).consumed=set();type(self).minimum_values=[];type(self).token_seen=None;type(self).mode='normal';type(self).trap_hits=0;type(self).content_type='application/json';type(self).payload=json.loads(json.dumps(VALID))
  def client(self):return AdminClient('http://127.0.0.1:'+str(self.server.server_port),CREDS)
  def test_auth_identity_and_single_action(self):
   with self.client() as c:
@@ -141,6 +163,21 @@ class ClientTests(unittest.TestCase):
     result=subprocess.run([sys.executable,'diagnostics/check_admin_device.py','--config',str(target),'--profile',profile,'--uart-test'],capture_output=True,text=True)
     self.assertNotEqual(result.returncode,0);self.assertEqual(self.writes,0)
     self.assertTrue(all(auth is None for path,auth,peer in self.requests))
+
+ def test_usb_checker_exercises_exact_minimum_policy(self):
+  type(self).mode='uart';type(self).payload['build_id']='secure-test-usb'
+  with tempfile.TemporaryDirectory() as d:
+   from test_device_targets import inventory,write_fixture_identities
+   p=Path(d)/'devices.json';p.write_text(json.dumps({'schema':1,'devices':{'UsbTestboard':dict(CREDS),'Esp12FAdapter':{'username':'admin','password':'C'*32,'ap_password':'D'*32}}}));p.chmod(0o600)
+   write_fixture_identities(d)
+   data=inventory();data['devices']['UsbTestboard'].update(url='http://127.0.0.1:'+str(self.server.server_port),build_id='secure-test-usb');data['credentials_file']=str(p)
+   target=Path(d)/'targets.json';target.write_text(json.dumps(data));target.chmod(0o600)
+   result=subprocess.run([sys.executable,'diagnostics/check_admin_device.py','--config',str(target),'--profile','UsbTestboard','--uart-test'],capture_output=True,text=True)
+   self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+   self.assertEqual(self.minimum_values,[9,11,10])
+   cases=json.loads(result.stdout.splitlines()[0])['cases']
+   for name in ['minimum SOC 9 rejected without UART','minimum SOC 11 rejected without UART','minimum SOC 10: real UART E2 without inverter']:
+    self.assertTrue(any(row['test']==name and row['ok'] for row in cases),cases)
 
  def test_upload_preserves_dedicated_socket_budget(self):
   observed=[]

@@ -67,7 +67,9 @@ neben der Credential-Datei gebunden; siehe Bedienanleitung.
 
 Ohne `--apply` ausschließlich Status/Vorschau. Sommer bedeutet Eigenverbrauch
 und Netzladung aus; Winter Ladeziel 100 % und ganztägig Battery First mit
-Netzladung. Die bestehende Entladegrenze bleibt unverändert. Kein automatischer
+Netzladung. Beide Modi verlangen eine feste Entladegrenze von10% an H3067;
+`--apply` korrigiert gültige Abweichungen einmalig vor den Modusaktionen und
+prüft den Wert sofort und abschließend. Kein automatischer
 Kalenderwechsel oder Schreibretry. Gerätespezifische Registerzuordnung beachten.
 
 Die Modbus-Leseschnittstelle `/postQueryModbus` bleibt für NAS-Anwendungen

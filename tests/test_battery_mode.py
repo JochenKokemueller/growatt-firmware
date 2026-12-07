@@ -23,8 +23,9 @@ class BatteryModeTests(unittest.TestCase):
     def setUp(self):
         owner = self
         self.registers = {reg: 0 for start in SCHEDULE_STARTS for reg in (start, start + 1)}
-        self.registers.update({3048: 80, 3049: 0, 3171: 55, 3144: 0})
+        self.registers.update({3048: 80, 3049: 0, 3067: 10, 3171: 55, 3144: 0})
         self.requests = []; self.writes = []; self.tokens = []; self.token = None
+        self.reads = []; self.final_minimum_drift = None
         self.failure = None; self.fail_number = 1; self.wrong_mac = False
         self.reported_mac = "02:00:00:00:00:01"
         self.reported_build = "secure-example-produktiv"
@@ -52,8 +53,9 @@ class BatteryModeTests(unittest.TestCase):
                 fields = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode(), keep_blank_values=True)
                 operation = fields["operation"][0]; reg = int(fields["reg"][0])
                 if operation == "R":
+                    owner.reads.append(reg)
                     if owner.failure == "read": self.reply("PRIVATE_RESPONSE_SENTINEL", "text/plain"); return
-                    value = owner.registers[reg]
+                    value = owner.registers.get(reg, "PRIVATE_RESPONSE_SENTINEL")
                     if owner.failure == "readback" and owner.writes and reg == owner.writes[-1][0]: value += 1
                     self.reply(str(value), "text/plain"); return
                 owner.writes.append((reg, [int(fields["val"][0])] + ([int(fields["val2"][0])] if "val2" in fields else [])))
@@ -61,11 +63,14 @@ class BatteryModeTests(unittest.TestCase):
                     self.reply("token rejected", "text/plain", 403); return
                 owner.token = None
                 if len(owner.writes) == owner.fail_number:
+                    if owner.failure == "denied": self.reply("PRIVATE_RESPONSE_SENTINEL", "text/plain", 403); return
                     if owner.failure == "lost":
                         self.close_connection = True; self.connection.shutdown(socket.SHUT_RDWR); self.connection.close(); return
                     if owner.failure == "write": self.reply("PRIVATE_RESPONSE_SENTINEL", "text/plain"); return
                 values = owner.writes[-1][1]
                 for offset, value in enumerate(values): owner.registers[reg + offset] = value
+                if reg != 3067 and owner.final_minimum_drift is not None:
+                    owner.registers[3067] = owner.final_minimum_drift
                 body = f"Wrote Holding Register {reg} to a value of {values[0]}!" if len(values) == 1 else f"Wrote 2 Holding Registers starting at {reg} to values {values[0]}, {values[1]}!"
                 self.reply(body, "text/plain")
             def log_message(self, *args): pass
@@ -89,7 +94,10 @@ class BatteryModeTests(unittest.TestCase):
     def test_status_and_preview_never_write_or_request_token(self):
         for command in ["status", "summer", "winter"]:
             result = self.run_cli(command); self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-            self.assertEqual(json.loads(result.stdout)["reserve_limit"], "unchanged")
+            data = json.loads(result.stdout)
+            self.assertEqual(data["minimum_soc_target_percent"], 10)
+            self.assertEqual(data["state"]["minimum_soc_percent"], 10)
+            self.assertNotIn("reserve_limit", data)
         self.assertEqual(self.writes, []); self.assertEqual(self.tokens, [])
 
     def test_winter_writes_order_and_distinct_tokens(self):
@@ -128,9 +136,11 @@ class BatteryModeTests(unittest.TestCase):
 
     def test_wrong_public_identity_never_receives_auth_or_writes(self):
         self.wrong_mac = True
+        self.registers[3067] = 9
         result = self.run_cli("winter", True); self.assertNotEqual(result.returncode, 0)
         self.assertEqual(len(self.requests), 1); self.assertIsNone(self.requests[0][1])
         self.assertEqual(self.writes, [])
+        self.assertEqual(self.reads, [])
 
     def test_bad_read_response_never_writes_or_echoes_private_body(self):
         self.failure = "read"
@@ -156,3 +166,62 @@ class BatteryModeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout)["error_code"], "unsupported_first_schedule")
         self.assertEqual(self.writes, [])
+
+    def test_minimum_correction_precedes_both_modes_in_both_directions(self):
+        for command in ["summer", "winter"]:
+            for minimum in [9, 20]:
+                self.writes.clear(); self.tokens.clear(); self.reads.clear()
+                self.registers.update({3067: minimum, 3048: 80, 3049: 0, 3038: 0, 3039: 0})
+                if command == "summer": self.registers.update({3048: 100, 3049: 1, 3038: 40960, 3039: 5947})
+                result = self.run_cli(command, True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                expected = [(3067, [10])] + ([(3049, [0]), (3038, [0, 0])] if command == "summer" else [(3048, [100]), (3049, [1]), (3038, [40960, 5947])])
+                self.assertEqual(self.writes, expected)
+                self.assertEqual(self.reads[0], 3067)
+                self.assertEqual(len(set(self.tokens)), len(expected))
+                self.assertEqual(json.loads(result.stdout)["state"]["minimum_soc_percent"], 10)
+
+    def test_minimum_preview_plans_correction_without_writes_or_tokens(self):
+        self.registers[3067] = 9
+        for command in ["summer", "winter"]:
+            result = self.run_cli(command)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(json.loads(result.stdout)["plan"][0], {"register": 3067, "values": [10]})
+        self.assertEqual(self.writes, []); self.assertEqual(self.tokens, [])
+
+    def test_invalid_minimum_never_writes_or_requests_token(self):
+        for value in [0, 101, True, None, "PRIVATE_RESPONSE_SENTINEL"]:
+            self.registers[3067] = value
+            result = self.run_cli("winter", True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.writes, []); self.assertEqual(self.tokens, [])
+
+    def test_correction_failure_stops_before_mode_change_without_retry(self):
+        for failure in ["denied", "write", "lost", "readback"]:
+            self.failure = failure; self.writes.clear(); self.tokens.clear()
+            self.registers.update({3067: 9, 3048: 80, 3049: 0, 3038: 0, 3039: 0})
+            result = self.run_cli("winter", True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.writes, [(3067, [10])])
+            data = json.loads(result.stdout)
+            self.assertEqual(data["writes_attempted"], 1); self.assertEqual(data["writes_confirmed"], 0)
+            self.assertEqual(data["outcome"], "partial_change_possible")
+
+    def test_final_minimum_drift_fails_without_second_correction(self):
+        for value in [9, 20, 0]:
+            self.final_minimum_drift = value; self.writes.clear(); self.tokens.clear()
+            self.registers.update({3067: 9, 3048: 80, 3049: 0, 3038: 0, 3039: 0})
+            result = self.run_cli("winter", True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual([x for x in self.writes if x[0] == 3067], [(3067, [10])])
+            data = json.loads(result.stdout)
+            self.assertEqual(data["outcome"], "partial_change_possible")
+            self.assertEqual(data["writes_attempted"], len(self.writes))
+            if value: self.assertEqual(data["state"]["minimum_soc_percent"], value)
+
+    def test_other_schedule_blocks_minimum_correction_as_well(self):
+        self.registers.update({3067: 9, 3040: 32768})
+        result = self.run_cli("summer", True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)["error_code"], "other_schedule_enabled")
+        self.assertEqual(self.writes, []); self.assertEqual(self.tokens, [])

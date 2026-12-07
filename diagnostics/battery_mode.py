@@ -13,6 +13,9 @@ if __package__ in (None, ""):
 from diagnostics.admin_client import AdminClient, AdminClientError, load_credentials
 from diagnostics.device_targets import load_targets
 
+MINIMUM_SOC_REGISTER = 3067
+MINIMUM_SOC_TARGET = 10
+
 SCHEDULE_STARTS = (3038, 3040, 3042, 3044, 3050, 3052, 3054, 3056, 3058)
 HOLDING = tuple(reg for start in SCHEDULE_STARTS for reg in (start, start + 1)) + (3048, 3049)
 
@@ -40,7 +43,11 @@ def read_register(client, address, table="H"):
 
 
 def read_state(client):
-    state = {reg: read_register(client, reg) for reg in HOLDING}
+    minimum = read_register(client, MINIMUM_SOC_REGISTER)
+    if not 1 <= minimum <= 100:
+        raise AdminClientError("Invalid minimum SOC")
+    state = {MINIMUM_SOC_REGISTER: minimum}
+    state.update({reg: read_register(client, reg) for reg in HOLDING})
     state[3171] = read_register(client, 3171, "I")
     state[3144] = read_register(client, 3144, "I")
     if not 1 <= state[3048] <= 100 or state[3049] not in (0, 1) or state[3171] > 100:
@@ -49,13 +56,14 @@ def read_state(client):
 
 
 def plan_changes(command, state):
-    """Only these documented operations can be generated; reserve is untouched."""
+    """Generate the fixed minimum correction before documented seasonal operations."""
     if any(state[start] & 0x8000 for start in SCHEDULE_STARTS[1:]):
         raise PlanningError("other_schedule_enabled")
     if (state[3038], state[3039]) not in ((0, 0), (40960, 5947)):
         raise PlanningError("unsupported_first_schedule")
     wanted = [(3049, (0,)), (3038, (0, 0))] if command == "summer" else [
         (3048, (100,)), (3049, (1,)), (3038, (40960, 5947))]
+    wanted.insert(0, (MINIMUM_SOC_REGISTER, (MINIMUM_SOC_TARGET,)))
     return [(reg, values) for reg, values in wanted
             if any(state[reg + offset] != value for offset, value in enumerate(values))]
 
@@ -68,7 +76,9 @@ def describe(state):
         mode = "summer"
     if not extra and pair == (40960, 5947) and state[3049] == 1 and state[3048] == 100:
         mode = "winter"
-    return {"mode": mode, "charge_target_percent": state[3048],
+    return {"mode": mode, "minimum_soc_percent": state[MINIMUM_SOC_REGISTER],
+            "minimum_soc_policy_met": state[MINIMUM_SOC_REGISTER] == MINIMUM_SOC_TARGET,
+            "charge_target_percent": state[3048],
             "grid_charge_enabled": bool(state[3049]), "soc_percent": state[3171],
             "priority_code": state[3144], "other_schedule_enabled": extra}
 
@@ -98,7 +108,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == "status" and args.apply:
         parser.error("--apply requires summer or winter")
-    result = {"command": args.command, "apply": args.apply, "reserve_limit": "unchanged",
+    result = {"command": args.command, "apply": args.apply, "minimum_soc_target_percent": MINIMUM_SOC_TARGET,
               "writes_attempted": 0, "writes_confirmed": 0}
     try:
         inventory = load_targets(args.config)
@@ -116,7 +126,10 @@ def main(argv=None):
                     write_setting(client, reg, values)
                     result["writes_confirmed"] += 1
                 state = read_state(client)
-                if describe(state)["mode"] != args.command:
+                result["state"] = describe(state)
+                if state[MINIMUM_SOC_REGISTER] != MINIMUM_SOC_TARGET:
+                    raise AdminClientError("Final minimum SOC does not match")
+                if result["state"]["mode"] != args.command:
                     raise AdminClientError("Final mode settings do not match")
             result["state"] = describe(state)
         result["outcome"] = "verified" if args.apply else "read_only"

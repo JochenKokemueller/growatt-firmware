@@ -52,6 +52,7 @@ inline bool allowChargeWrite(const ModbusWriteRequest& r,bool restricted) {
  if(!restricted)return true;
  if(r.function==16&&r.count==2&&r.address==3038)return (r.values[0]==40960&&r.values[1]==5947)||(r.values[0]==0&&r.values[1]==0);
  if(r.function!=6||r.count!=1)return false;
+ if(r.address==3067)return r.values[0]==10;
  if(r.address==3047||r.address==3048)return r.values[0]>=1&&r.values[0]<=100;
  return r.address==3049&&r.values[0]<=1;
 }
