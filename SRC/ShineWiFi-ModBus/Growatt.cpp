@@ -79,14 +79,14 @@ void Growatt::begin(Stream& serial) {
 #else
   // init communication with the inverter
   Serial.begin(9600);
-  Modbus.begin(1, serial);
+  Modbus.begin(1, AdapterDiagnostics::modbusStream(serial));
   res = readInput(0, 1, AdapterDiagnostics::Detection);
   if (res == Modbus.ku8MBSuccess) {
     _eDevice = ShineWiFi_S;  // Serial
   } else {
     delay(1000);
     Serial.begin(115200);
-    Modbus.begin(1, serial);
+    Modbus.begin(1, AdapterDiagnostics::modbusStream(serial));
     res = readInput(0, 1, AdapterDiagnostics::Detection);
     if (res == Modbus.ku8MBSuccess) {
       _eDevice = ShineWiFi_X;  // USB

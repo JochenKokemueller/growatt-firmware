@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <thread>
+#include <vector>
 
 // Host-only UART and clock surface. ModbusMaster itself is compiled unchanged.
 class Stream {
@@ -12,12 +13,23 @@ class Stream {
   virtual ~Stream() = default;
   virtual int available() = 0;
   virtual int read() = 0;
+  virtual int peek() = 0;
   virtual size_t write(uint8_t value) = 0;
   virtual void flush() = 0;
 };
 
-struct HardwareSerial {
+struct HardwareSerial : Stream {
+  std::vector<uint8_t> input;size_t cursor=0,calls=0;
+  bool overrun=false,rxError=false;
   void begin(unsigned long) {}
+  int available() override {++calls;return input.size()-cursor;}
+  int read() override {++calls;return cursor<input.size()?input[cursor++]:-1;}
+  int peek() override {++calls;return cursor<input.size()?input[cursor]:-1;}
+  size_t write(uint8_t) override {++calls;return 1;}
+  void flush() override {++calls;}
+  unsigned long baudRate() const {return 115200;}
+  bool hasOverrun(){const bool v=overrun;overrun=false;return v;}
+  bool hasRxError(){const bool v=rxError;rxError=false;return v;}
 };
 inline HardwareSerial Serial;
 

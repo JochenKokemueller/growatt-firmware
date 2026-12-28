@@ -5,15 +5,17 @@
 #include <ESP8266WebServer.h>
 #endif
 class AdminAccess;
+class Stream;
 namespace AdapterDiagnostics {
 // Inspect the raw token before the framework normalizes unknown methods to GET.
 template<class Client>
 inline bool rejectDiagnosticMethod(const char* method, const char* path, Client& client) {
-  if (std::strcmp(path,"/__adapter_diag")!=0 || std::strcmp(method,"GET")==0) return false;
+  if ((std::strcmp(path,"/__adapter_diag")!=0 && std::strcmp(path,"/__adapter_uart_diag")!=0) || std::strcmp(method,"GET")==0) return false;
   static constexpr char response[] = "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: 18\r\n\r\nMethod not allowed";
   client.write(reinterpret_cast<const uint8_t*>(response),sizeof(response)-1);
   return true;
 }
+Stream& modbusStream(Stream& serial);
 enum Kind : uint8_t { Boot=1, WifiConnected=2, WifiDisconnected=3, WifiGotIP=4,
   LoopGap=5, PollBegin=6, PollEnd=7, HttpBegin=8, ResponseBegin=9, ResponseEnd=10,
   ModbusBegin=11, ModbusEnd=12 };

@@ -3,14 +3,14 @@
 import argparse
 import json
 from pathlib import Path
-import re
 import sys
 import urllib.parse
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from diagnostics.admin_client import AdminClient, AdminClientError, load_credentials
+from diagnostics.admin_client import AdminClientError, load_credentials
+from diagnostics.battery_transport import BatteryTransport, UnconfirmedWriteError
 from diagnostics.device_targets import load_targets
 
 MINIMUM_SOC_REGISTER = 3067
@@ -31,19 +31,8 @@ class PlanningError(AdminClientError):
         super().__init__(self.MESSAGES[code])
 
 
-def read_register(client, address, table="H"):
-    body = urllib.parse.urlencode({"operation": "R", "registerType": table,
-                                  "type": "16b", "reg": address, "val": ""}).encode()
-    status, raw = client._request("POST", "/postQueryModbus", body,
-                                  "application/x-www-form-urlencoded", authenticated=False)
-    if (status != 200 or client.content_type != "text/plain"
-            or not re.fullmatch(rb"[0-9]{1,5}", raw) or int(raw) > 65535):
-        raise AdminClientError("Register read unavailable")
-    return int(raw)
-
-
 def read_minimum_soc(client):
-    minimum = read_register(client, MINIMUM_SOC_REGISTER)
+    minimum = client.read_register(MINIMUM_SOC_REGISTER)
     if not 1 <= minimum <= 100:
         raise AdminClientError("Invalid minimum SOC")
     return minimum
@@ -51,9 +40,9 @@ def read_minimum_soc(client):
 
 def read_state(client, *, minimum_last=False):
     state = {} if minimum_last else {MINIMUM_SOC_REGISTER: read_minimum_soc(client)}
-    state.update({reg: read_register(client, reg) for reg in HOLDING})
-    state[3171] = read_register(client, 3171, "I")
-    state[3144] = read_register(client, 3144, "I")
+    state.update({reg: client.read_register(reg) for reg in HOLDING})
+    state[3171] = client.read_register(3171, "I")
+    state[3144] = client.read_register(3144, "I")
     if minimum_last:
         state[MINIMUM_SOC_REGISTER] = read_minimum_soc(client)
     if not 1 <= state[3048] <= 100 or state[3049] not in (0, 1) or state[3171] > 100:
@@ -89,7 +78,7 @@ def describe(state):
             "priority_code": state[3144], "other_schedule_enabled": extra}
 
 
-def write_setting(client, address, values):
+def write_setting(client, address, values, *, previous=None):
     fields = {"operation": "W", "registerType": "H", "type": "16b", "reg": address,
               "val": values[0]}
     if len(values) == 2:
@@ -98,12 +87,23 @@ def write_setting(client, address, values):
     else:
         fields["function"] = 6
         expected = f"Wrote Holding Register {address} to a value of {values[0]}!"
-    status, raw = client.post_action("/postQueryModbus", urllib.parse.urlencode(fields).encode(), "text/plain")
-    if status != 200 or client.content_type != "text/plain" or raw != expected.encode():
-        raise AdminClientError("Write was not confirmed")
-    for offset, value in enumerate(values):
-        if read_register(client, address + offset) != value:
-            raise AdminClientError("Readback does not match")
+    reconciled = False
+    try:
+        status, raw = client.post_action_once("/postQueryModbus", urllib.parse.urlencode(fields).encode(), "text/plain")
+        if status != 200 or client.content_type != "text/plain" or raw != expected.encode():
+            raise AdminClientError("Write was not confirmed")
+    except UnconfirmedWriteError:
+        reconciled = True
+    actual = tuple(client.read_register(address + offset) for offset in range(len(values)))
+    if (address == 3049 and not reconciled and previous in (0, 1)
+            and actual != values and actual == (previous,)):
+        # The inverter can acknowledge a grid-charge change before the
+        # register exposes it. Verify the transition without sending it again.
+        actual = (client.read_register(address, after_grid_charge_settle=True),)
+    if actual != values:
+        raise AdminClientError("Readback does not match")
+    if reconciled:
+        client.writes_reconciled += 1
 
 
 def main(argv=None):
@@ -116,12 +116,13 @@ def main(argv=None):
         parser.error("--apply requires summer or winter")
     result = {"command": args.command, "apply": args.apply, "minimum_soc_target_percent": MINIMUM_SOC_TARGET,
               "writes_attempted": 0, "writes_confirmed": 0}
+    transport = None
     try:
         inventory = load_targets(args.config)
         device = inventory["devices"]["Esp12FAdapter"]
         credentials = load_credentials(inventory["credentials_file"], "Esp12FAdapter")
-        with AdminClient(device["url"], credentials) as client:
-            client.verify_identity(device["mac"], device["build_id"])
+        transport = BatteryTransport(device, credentials)
+        with transport as client:
             state = read_state(client)
             result["state"] = describe(state)
             changes = [] if args.command == "status" else plan_changes(args.command, state)
@@ -129,8 +130,7 @@ def main(argv=None):
             if args.apply:
                 result.pop("state")
                 for reg, values in changes:
-                    result["writes_attempted"] += 1
-                    write_setting(client, reg, values)
+                    write_setting(client, reg, values, previous=state[reg])
                     result["writes_confirmed"] += 1
                 state = read_state(client, minimum_last=True)
                 result["state"] = describe(state)
@@ -139,16 +139,20 @@ def main(argv=None):
                 if result["state"]["mode"] != args.command:
                     raise AdminClientError("Final mode settings do not match")
             result["state"] = describe(state)
+        result.update(transport.stats())
         result["outcome"] = "verified" if args.apply else "read_only"
         print(json.dumps(result, sort_keys=True))
         return 0
     except PlanningError as error:
+        result.update(transport.stats())
         result.update(outcome="no_write_attempted", error_code=error.code, error=str(error))
         print(json.dumps(result, sort_keys=True))
         return 1
     except (OSError, ValueError, TypeError, KeyError, AdminClientError):
+        if transport is not None:
+            result.update(transport.stats())
         result["outcome"] = "partial_change_possible" if result["writes_attempted"] else "no_write_attempted"
-        result["error"] = "Operation failed. Read the device state before any new action; no automatic retry."
+        result["error"] = "Operation failed. Read the device state before any new action."
         print(json.dumps(result, sort_keys=True))
         return 1
 

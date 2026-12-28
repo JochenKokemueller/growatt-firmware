@@ -8,6 +8,7 @@ UART. Keine dieser Prüfungen spricht einen echten Wechselrichter an.
 python3 tests/run_modbus_write_tests.py
 python3 tests/run_modbus_write_request_tests.py
 python3 tests/run_adapter_trace_tests.py
+python3 tests/run_adapter_uart_tests.py
 python3 tests/run_admin_security_tests.py
 python3 -m unittest discover -s tests
 ```
@@ -25,6 +26,7 @@ dass private Werte nur in geschützten Artefakten bleiben. Sie benötigen eine
 eigene `.venv`, `.platformio` sowie installierte Buildabhängigkeiten:
 
 ```bash
+mkdir -p .build-logs
 python3 tests/test_adapter_build_privacy.py
 python3 tests/test_portal_build_privacy.py
 python3 tests/test_secure_build_privacy.py
@@ -55,3 +57,37 @@ und prüft zusätzlich anfangs und abschließend dessen authentisierte Build-ID.
 Fixtures verwenden synthetische MACs und Dokumentationsadressen. Der feste
 WiFiManager-AP-Standard ist ein öffentlich bekannter Protokollwert.
 Private Gerätedaten und Betriebsnachweise nicht an Issues oder PRs anhängen.
+
+## UART-Mitschnitt in Diagnosebuilds
+
+ESP8266-Builds mit `ADAPTER_DIAGNOSTICS=1` bieten zusätzlich den geschützten
+GET-Endpunkt `/__adapter_uart_diag`. Vor einem privaten Abruf wie bei allen
+Adminzugriffen öffentliche MAC und authentisierte Build-ID auf derselben
+Verbindung gegen das unabhängige Rolleninventar prüfen. Abruf ist rein lesend,
+führt keinen Modbusauftrag aus und benötigt keinen Aktionstoken.
+
+Schema1 enthält `last_read` und `failed_read` (vor der ersten entsprechenden
+Transaktion jeweils `null`). Spätere Erfolge erhalten die letzte Fehlaufnahme;
+ein neuer Fehler ersetzt sie. Nur FC3/FC4 werden aufgenommen, Schreibframes
+nicht. Keine UART-Ausgabe oder zusätzliche Empfangslesung, keine geänderten
+Timeouts oder Wiederholungen. Boot verwirft den flüchtigen Mitschnitt.
+
+Je Transaktion: TX16/RX256/Drain32 gespeicherte Bytes. `hex`, `used`, `total`,
+`truncated` und `count_saturated` machen Begrenzung sichtbar. `drained` sind die
+vor dem ersten angenommenen TX-Byte gelesenen alten Empfangsbytes. RX-Zeiten
+sind Millisekunden seit Transaktionsbeginn, ohne RX `null`; uint32-Zeitdifferenzen
+berücksichtigen den Millisüberlauf. Fehlerbits:1=UART-Overrun,2=RX-Error;
+`errors_before` sind alte Sticky-Flags, `errors_after` die seit der Anfangsprobe
+beobachteten Flags. Die Abfragen löschen die Hardwareflags. Bei unbekannter
+Hardwarebindung ist `errors_available=false`, nicht „UART fehlerfrei“.
+
+Mitschnitt und zwei HTTP-Aufnahmekopien zusammen bleiben unter2560Bytes.
+Beobachtung kostet etwas Laufzeit; ein Hosttest belegt keine elektrische
+Störungsfreiheit oder erfolgreiche Geräteabnahme. Echte Mitschnitte enthalten
+private Geräteidentität und Betriebsdaten und bleiben ausschließlich lokal
+unter einem ignorierten Verzeichnis mit0700/0600. Niemals an GitHub anhängen.
+
+Für die Saison-CLI prüfen `test_battery_mode.py` und `test_battery_transport.py`
+die Grenzen für Leseversuche, die Identitätsprüfung nach Verbindungsabbruch
+und die Rücklesebestätigung nach verlorener Schreibantwort. Die Tests laufen
+am lokalen HTTP-Server beziehungsweise mit kontrollierter Uhr.

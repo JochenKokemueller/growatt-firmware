@@ -6,6 +6,7 @@ class ReplyStream final : public Stream {
  public:
   explicit ReplyStream(std::vector<uint8_t> reply) : reply_(reply) {}
   int available() override { return received_.size() - cursor_; }
+  int peek() override { return cursor_ < received_.size() ? received_[cursor_] : -1; }
   int read() override {
     return cursor_ < received_.size() ? received_[cursor_++] : -1;
   }

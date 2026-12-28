@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import ssl
 import stat
 import sys
 import urllib.parse
@@ -15,6 +16,18 @@ from diagnostics.check_adapter_probe import validate,unique_object,MAC
 PROFILES=('UsbTestboard','Esp12FAdapter')
 class AdminClientError(Exception):
     pass
+
+class AdminTransportError(AdminClientError):
+    """An interrupted exchange whose result may be unknown."""
+
+
+class _AdminResponse(http.client.HTTPResponse):
+    def _read_next_chunk_size(self):
+        # The standard parser tries to parse an empty line at EOF as hex.
+        # Distinguish that case without consuming or interpreting the line.
+        if not self.fp.peek(1):
+            raise http.client.RemoteDisconnected("Connection closed between response chunks")
+        return super()._read_next_chunk_size()
 
 def load_credentials(path,profile):
     path=Path(path)
@@ -50,6 +63,12 @@ class AdminClient:
     def close(self):
         if self.connection:self.connection.close()
         self.connection=None;self.verified=False
+    def _connection_timeout(self):
+        return 8
+
+    def _before_send(self, method, path):
+        pass
+
     def _request(self,method,path,body=None,content_type=None,extra_headers=None,authenticated=True):
         if not path.startswith('/') or '?' in path or '\r' in path or '\n' in path or '://' in path:
             raise AdminClientError('Invalid request path')
@@ -59,20 +78,43 @@ class AdminClient:
             headers['Authorization']='Basic '+base64.b64encode(auth).decode()
         if content_type:headers['Content-Type']=content_type
         if extra_headers:headers.update(extra_headers)
+        status = None
         try:
             if self.connection is None:
                 kind=http.client.HTTPSConnection if self.url.scheme=='https' else http.client.HTTPConnection
-                self.connection=kind(self.url.hostname,self.url.port,timeout=8)
+                self.connection=kind(self.url.hostname,self.url.port,timeout=self._connection_timeout())
+                self.connection.response_class = _AdminResponse
                 self.connection.connect();self.connection.auto_open=0
-            if self.connection.sock is None:raise AdminClientError('Verified connection closed')
+            if self.connection.sock is None:
+                raise AdminTransportError('Verified connection closed')
+            self._before_send(method, path)
             self.connection.request(method,path,body,headers)
-            response=self.connection.getresponse();self.content_type=response.getheader('Content-Type','').split(';')[0].strip().lower();data=response.read(16385)
-            if len(data)>16384:raise AdminClientError('Response too large')
-            if 300<=response.status<400:raise AdminClientError('Redirect refused')
-            if response.status==401:self.verified=False
-            return response.status,data
-        except (OSError,http.client.HTTPException,ValueError,AdminClientError):
-            self.close();raise AdminClientError('Request failed; outcome may be unknown') from None
+            with self.connection.getresponse() as response:
+                status = response.status
+                if 300 <= status < 400:
+                    raise AdminClientError('Redirect refused')
+                self.content_type = response.getheader('Content-Type', '').split(';')[0].strip().lower()
+                data = response.read(16385)
+                if len(data) > 16384:
+                    raise AdminClientError('Response too large')
+                if response.length:
+                    raise http.client.IncompleteRead(data, response.length)
+            if status == 401:
+                self.verified = False
+            return status, data
+        except (OSError, http.client.RemoteDisconnected, http.client.IncompleteRead, AdminTransportError) as error:
+            self.close()
+            framing_error = error
+            while isinstance(framing_error, http.client.IncompleteRead):
+                framing_error = framing_error.__cause__ or framing_error.__context__
+            # http.client wraps invalid chunk sizes in IncompleteRead.
+            if (isinstance(framing_error, ValueError) or isinstance(error, ssl.SSLError)
+                    or (status is not None and status >= 400)):
+                raise AdminClientError('Request failed; outcome may be unknown') from None
+            raise AdminTransportError('Request failed; outcome may be unknown') from None
+        except (http.client.HTTPException, ValueError, AdminClientError):
+            self.close()
+            raise AdminClientError('Request failed; outcome may be unknown') from None
     def get_diagnostic(self):
         status,raw=self._request('GET','/__adapter_diag')
         if status!=200 or self.content_type!='application/json':

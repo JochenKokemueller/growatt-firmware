@@ -12,9 +12,9 @@ struct MemoryClient {
   size_t write(const uint8_t* data, size_t count) { bytes.append(reinterpret_cast<const char*>(data),count);return count; }
 };
 int main() {
-  for (const char* method : {"POST","HEAD","TRACE","PROPFIND","get"}) {
+  for (const char* method : {"POST","HEAD","TRACE","PROPFIND","get"}) for (const char* path : {"/__adapter_diag","/__adapter_uart_diag"}) {
     MemoryClient client;
-    check(rejectDiagnosticMethod(method,"/__adapter_diag",client),"raw non-GET diagnostic request rejected");
+    check(rejectDiagnosticMethod(method,path,client),"raw non-GET diagnostic request rejected");
     check(client.bytes.find("HTTP/1.1 405 Method Not Allowed\r\n")==0,"rejection transmits HTTP405");
     check(client.bytes.find("Method not allowed")!=std::string::npos,"rejection includes bounded body");
     MemoryClient other;

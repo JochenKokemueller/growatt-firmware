@@ -27,6 +27,17 @@ class ClientTests(unittest.TestCase):
     cls.paths.append(self.path)
     cls.requests.append((self.path,self.headers.get('Authorization'),self.client_address))
     if cls.mode=='redirect':self.send_response(302);self.send_header('Location','http://127.0.0.1:'+str(cls.trap.server_port)+'/leak');self.send_header('Content-Length','0');self.end_headers();return
+    if cls.mode=='bad-chunk':
+     self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Transfer-Encoding','chunked');self.end_headers()
+     self.wfile.write(b'invalid-size\r\n');self.close_connection=True;return
+    if cls.mode=='chunk-eof':
+     self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Transfer-Encoding','chunked');self.end_headers()
+     self.wfile.write(b'1\r\n{\r\n');self.close_connection=True;return
+    if cls.mode=='truncated':
+     self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length','10');self.end_headers()
+     self.wfile.write(b'{}');self.close_connection=True;return
+    if cls.mode=='bad-status':
+     self.wfile.write(b'Invalid HTTP response\r\n');self.close_connection=True;return
     if cls.mode=='portal':self.reply(404,'Not found');return
     if self.path=='/status':self.reply(200,json.dumps(cls.status_payload));return
     expected='Basic '+base64.b64encode(b'admin:'+b'A'*32).decode()
@@ -110,6 +121,42 @@ class ClientTests(unittest.TestCase):
    c.verify_identity(VALID['mac'],VALID['build_id']);type(self).mode='lost'
    with self.assertRaises(AdminClientError):c.post_action('/postQueryModbus',b'operation=W','text/plain')
   self.assertEqual(self.writes,1)
+
+ def test_truncated_body_is_a_transport_failure(self):
+  from diagnostics import admin_client
+  type(self).mode='truncated'
+  with self.client() as c:
+   with self.assertRaises(getattr(admin_client,'AdminTransportError',AdminClientError)):
+    c.get_diagnostic()
+   self.assertIsNone(c.connection)
+  self.assertEqual(self.paths,['/__adapter_diag'])
+
+ def test_eof_between_http_chunks_is_a_transport_failure(self):
+  from diagnostics.admin_client import AdminTransportError
+  type(self).mode='chunk-eof'
+  with self.client() as c:
+   with self.assertRaises(AdminTransportError):
+    c.get_diagnostic()
+   self.assertIsNone(c.connection)
+  self.assertEqual(self.paths,['/__adapter_diag'])
+
+ def test_transport_loss_is_distinct_from_bad_protocol(self):
+  from diagnostics import admin_client
+  transport_error=getattr(admin_client,'AdminTransportError',None)
+  with self.client() as c:
+   c.verify_identity(VALID['mac'],VALID['build_id']);type(self).mode='lost'
+   with self.assertRaises(AdminClientError) as lost:
+    c.post_action('/postQueryModbus',b'operation=W','text/plain')
+   self.assertIs(type(lost.exception),transport_error)
+   self.assertIsNone(c.connection)
+  self.assertEqual(self.writes,1)
+  for mode in ('bad-status', 'bad-chunk'):
+   with self.subTest(mode=mode):
+    type(self).mode=mode
+    with self.client() as c:
+     with self.assertRaises(AdminClientError) as bad:
+      c.get_diagnostic()
+     self.assertIs(type(bad.exception),AdminClientError)
 
  def test_cli_credentials_file_authenticates(self):
   with tempfile.TemporaryDirectory() as d:
