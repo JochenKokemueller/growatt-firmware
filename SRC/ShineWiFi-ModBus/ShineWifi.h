@@ -3,7 +3,7 @@
 #ifdef ESP8266
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
-#elif ESP32
+#elif defined(ESP32)
 #ifdef MQTTS_BROKER_CA_CERT
 #define MQTTS_ENABLED 1
 #endif
@@ -20,5 +20,3 @@ extern WiFiClientSecure espClient;
 #else
 extern WiFiClient espClient;
 #endif
-
-bool ShineWifiDisconnect();

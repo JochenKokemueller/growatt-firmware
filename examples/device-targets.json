@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "credentials_file": "credentials.json",
+  "devices": {
+    "UsbTestboard": {
+      "url": "http://192.0.2.20",
+      "mac": "02:00:00:00:00:02",
+      "build_id": "secure-example-usb"
+    },
+    "Esp12FAdapter": {
+      "url": "http://192.0.2.10",
+      "mac": "02:00:00:00:00:01",
+      "build_id": "secure-example-produktiv"
+    }
+  }
+}

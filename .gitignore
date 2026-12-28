@@ -9,8 +9,20 @@ SRC/ShineWiFi-ModBus/Config.h
 
 # PlatformIO
 .pio
-platformio-local.ini
 
 # VisualStudioCode
 .vscode/*
 *.code-workspace
+
+# Local Linux worktrees and build tools
+.worktrees/
+.venv/
+.platformio/
+firmware-private/
+
+# Python verification bytecode
+__pycache__/
+
+# Local verification artifacts
+.build-logs/
+.superpowers/

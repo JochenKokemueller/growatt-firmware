@@ -1,0 +1,10 @@
+{
+  "name": "GrowattHttp8266",
+  "version": "1.0.0",
+  "frameworks": "arduino",
+  "platforms": "espressif8266",
+  "headers": "ESP8266WebServer.h",
+  "dependencies": {
+    "GrowattHttpCommon": "*"
+  }
+}

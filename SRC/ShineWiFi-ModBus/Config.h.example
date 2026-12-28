@@ -7,37 +7,26 @@
 
 // Define used modbus version used by your invertor here. Currently
 // only 120 (v1.20), 124 (v1.24) and 305 (v3.05) versions are supported.
-// Growatt TL-X(H) inverters use v1.24, but use different registers (3000 and above).
-// To enable TL-X(H) support set the modbus version to 3000.
-// Also SPF (version 5000) has some preliminary support.
+// Also SPF5000ES (Probably SPF3000ES too) coded as 5000 supported.
 // New protocols can be easily defined by adding new Growatt<version>.cpp/h
 // files and then specifying the protocol there. See existing procol files
 // for reference.
 #define GROWATT_MODBUS_VERSION 124
 
-// On some SPH inverters (Protocol 124) the battery temperature multiplier 
-// differs from the documented value (of 0.1). Set this to 1.0 on these inverters.
-// #define TEMPERATURE_WORKAROUND_MULTIPLIER 1.0
-
 // Setting this define to 0 will disable the MQTT functionality
 #define MQTT_SUPPORTED 1
-
-// Enable OTA update via espota. This is mainly for development purposes and enables updates
-// of the device without physical access. Use at our own risk!
-#define OTA_SUPPORTED 0
-#define OTA_PASSWORD "enter_ota_secret_here"
-
-// Enable direct modbus read/write support via the WebGUI. Enabling this is a potential security issue.
-#define ENABLE_MODBUS_COMMUNICATION 0
-
-// Define a NTP Server and TZ Info to automatically adjust the inverter date/time.
-// TZ Info can be found at: https://github.com/nayarsystems/posix_tz_db/blob/master/zones.csv
-#define DEFAULT_NTP_SERVER "europe.pool.ntp.org"
-#define DEFAULT_TZ_INFO "CET-1CEST,M3.5.0,M10.5.0/3"
+// Define the MQTT max packet size here. This only needs to be done for sake of
+// ArduinoIDE compatibility. PlatformIO sets the MQTT_MAX_PACKET_SIZE in platformio.ini
+#ifndef MQTT_MAX_PACKET_SIZE
+#define MQTT_MAX_PACKET_SIZE 2048
+#endif
 
 // Setting this define to 1 will ping the default gateway periodically
 // if the ping is not successful, the wifi connection will be reestablished
 #define PINGER_SUPPORTED 0
+
+// Enable update over web
+#define UPDATE_SUPPORTED 0
 
 // Setting this define to 1 will enable the debug output via the serial port.
 // The serial port is the same used for the communication to the inverter.
@@ -73,8 +62,12 @@
 // Data of the Wifi access point
 // Default IP 192.168.4.1
 // Hold down the Button for a few seconds to enter Access Point mode
-#define DEFAULT_HOSTNAME  "Growatt"
+#define HOSTNAME          "Growatt"
 #define APPassword        "growsolar"
+
+// Username and password for firmware update
+#define UPDATE_USER       "admin"
+#define UPDATE_PASSWORD   "admin"
 
 // For boards without any button you can detect double resets with the Double reset detector by setting this to 1
 #define ENABLE_DOUBLE_RESET 0
@@ -88,7 +81,6 @@
 #define WIFI_RETRY_TIMER 120000 // 120s default
 #define LED_TIMER 500 //  0.5s default
 #define BUTTON_TIMER 500 //  0.5s default
-#define WDT_TIMEOUT 300 // 5 min default
 
 #if PINGER_SUPPORTED == 1
     #define GATEWAY_IP IPAddress(192, 168, 178, 1)
@@ -103,8 +95,3 @@
 #if ENABLE_AP_BUTTON == 1
     #define AP_BUTTON_PRESSED analogRead(A0)<50
 #endif
-
-// Enabling this will make the wifiManager available on the previously configured wifi and ip.
-// This makes it possible to reconfigure the stick without a direct WIFI connection. This is
-// a security risk as anyone could now remotely update your firmware.
-// #define KEEP_AP_CONFIG_CONNECTION 1

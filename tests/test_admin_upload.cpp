@@ -1,0 +1,12 @@
+#include "AdminUploadState.h"
+#include <cassert>
+#include <cstdio>
+struct Sink {int ends=0;bool end(bool commit){assert(commit);++ends;return true;}};
+static void test_auth_failure_never_begins_flash(){AdminUploadState s;assert(!s.start(false,"firmware",1024));assert(!s.accept(12));Sink sink;assert(!finishAdminUpload(s,sink,true));assert(sink.ends==0);}
+static void test_file_end_does_not_commit(){AdminUploadState s;Sink sink;assert(s.start(true,"firmware",1024));assert(s.accept(32));assert(s.fileEnd(32));assert(sink.ends==0);assert(finishAdminUpload(s,sink,true));assert(sink.ends==1);assert(!finishAdminUpload(s,sink,true));}
+static void test_second_file_rejects_complete_first(){AdminUploadState s;Sink sink;assert(s.start(true,"firmware",1024));assert(s.accept(32));assert(s.fileEnd(32));assert(!s.start(true,"firmware",1024));assert(!finishAdminUpload(s,sink,true));assert(sink.ends==0);}
+static void test_aborted_upload_then_empty_keepalive_post(){AdminUploadState s;Sink sink;assert(s.start(true,"firmware",1024));assert(s.accept(32));s.fail();s.reset();assert(!finishAdminUpload(s,sink,true));assert(sink.ends==0);}
+static void test_wrong_auth_after_success(){AdminUploadState s;Sink sink;assert(s.start(true,"firmware",1024));assert(s.accept(32));assert(s.fileEnd(32));assert(finishAdminUpload(s,sink,true));s.reset();assert(!s.start(false,"firmware",1024));assert(!finishAdminUpload(s,sink,true));assert(sink.ends==1);}
+static void test_capacity_boundary_abort_cannot_activate(){for(size_t n:{0u,1u,1024u}){AdminUploadState s;assert(s.start(true,"firmware",n)==(n>1));if(n>1){assert(s.accept(n-1));assert(!s.accept(1));assert(!s.canCommit());}}}
+static void test_bad_shape_and_container(){AdminUploadState s;Sink sink;assert(!s.start(true,"filesystem",1024));s.reset();assert(s.start(true,"firmware",1024));assert(!s.fileEnd(0));s.reset();assert(s.start(true,"firmware",1024));assert(s.accept(32));assert(!s.fileEnd(31));s.reset();assert(s.start(true,"firmware",1024));assert(s.accept(32));assert(s.fileEnd(32));assert(!finishAdminUpload(s,sink,false));assert(!s.canCommit());assert(sink.ends==0);}
+int main(){test_auth_failure_never_begins_flash();test_file_end_does_not_commit();test_second_file_rejects_complete_first();test_aborted_upload_then_empty_keepalive_post();test_wrong_auth_after_success();test_capacity_boundary_abort_cannot_activate();test_bad_shape_and_container();puts("PASS: 7 upload state groups; no early/replayed commit; capacity reserve enforced");}
